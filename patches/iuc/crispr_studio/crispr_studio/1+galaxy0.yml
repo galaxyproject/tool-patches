@@ -1,0 +1,24 @@
+# compat for Galaxy PR #25005 (from_work_dir outputs must stay inside the job directory), needed from the 26.1 series
+# authored against tools-iuc d365473052e (tools/crispr_studio/crispr_studio.xml)
+format_version: 1
+kind: compat
+authoring: hand
+needed_from: '26.1'
+galaxy_change:
+- repo: galaxyproject/galaxy
+  pr: 25005
+upstream: []
+reproducibility: identical
+reproducibility_doc: 'In rerun mode (-r) the previous .final and .svg inputs were linked at the names of the output_spacermatch_mcl_final and output_svg from_work_dir sources, so CRISPR_Studio rewrote the input datasets through the links and Galaxy with #25005 refuses to copy them and fails the job. The patch copies the two inputs instead: the outputs get the same bytes and the inputs are no longer modified. Jobs without rerun are unchanged.'
+reproducibility_reason: the link is replaced by a copy of the same bytes; the tool writes the same output into the copy, so the output is identical and the input is no longer modified
+ops:
+- replace_text:
+    path: command
+    old: ln -s '${rerun.prev_final}' infile.fasta_fasta36.spacermatch.mcl.final
+    new: cp '${rerun.prev_final}' infile.fasta_fasta36.spacermatch.mcl.final
+    occurrences: 1
+- replace_text:
+    path: command
+    old: ln -s '${rerun.prev_svg}' infile.fasta_fasta36.spacermatch.mcl.svg
+    new: cp '${rerun.prev_svg}' infile.fasta_fasta36.spacermatch.mcl.svg
+    occurrences: 1

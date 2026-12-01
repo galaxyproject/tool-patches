@@ -1,0 +1,19 @@
+# compat for Galaxy commit 64360a61721 (PR #23404: discovered outputs must stay inside their discovery directory), needed from the 26.1 series
+# authored against galaxytools 16e04b2423d (tools/vpt/vpt_segment.xml)
+format_version: 1
+kind: compat
+authoring: hand
+needed_from: '26.1'
+galaxy_change:
+- repo: galaxyproject/galaxy
+  commit: 64360a61721e1221e046e9519fbcfbd2aacec633
+upstream: []
+reproducibility: identical
+reproducibility_doc: 'The vpt_config_file configfile was linked as input/vpt_config_file.json and later moved into output/, where the vpt_config_out collection discovers *.json. Galaxy 26.1 (commit 64360a61721, PR #23404) requires a discovered file to resolve inside its discovery directory, so the link into the job''s configs/ directory fails every job. The patch copies the configfile instead: vpt reads the same JSON and the discovered element has the same bytes. Costs one small file copy.'
+reproducibility_reason: the link is replaced by a copy of the same bytes; the tool writes the same output into the copy, so the output is identical and the input is no longer modified
+ops:
+- replace_text:
+    path: command
+    old: ln -s '$vpt_config_file' 'input/vpt_config_file.json'
+    new: cp '$vpt_config_file' 'input/vpt_config_file.json'
+    occurrences: 1

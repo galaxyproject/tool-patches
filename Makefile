@@ -1,0 +1,40 @@
+# PY: this repository's .venv when present, else python3 from PATH. Override with: make PY=/path/to/python
+PY ?= $(firstword $(wildcard .venv/bin/python) python3)
+BIN := $(dir $(PY))
+RUFF ?= $(if $(wildcard $(BIN)ruff),$(BIN)ruff,ruff)
+MYPY ?= $(if $(wildcard $(BIN)mypy),$(BIN)mypy,mypy)
+# Extra checker lint --deep arguments, e.g. --repo galaxyproject/tools-iuc=PATH
+DEEP_ARGS ?=
+
+export PYTHONDONTWRITEBYTECODE := 1
+
+.PHONY: help lint ruff mypy lint-patches lint-deep format digest
+
+help:
+	@echo "lint         ruff, ruff format --check, mypy, and lint of every patch file"
+	@echo "lint-deep    lint, plus evaluate each file on the contents it names (needs content clones; DEEP_ARGS=\"--repo OWNER/NAME=PATH\")"
+	@echo "format       ruff --fix and ruff format"
+	@echo "digest       print the digest collection.yml should carry"
+	@echo "PY=$(PY)"
+
+lint: ruff mypy lint-patches
+
+ruff:
+	$(RUFF) check --no-cache tools
+	$(RUFF) format --no-cache --check tools
+
+mypy:
+	$(MYPY) --cache-dir=/dev/null
+
+lint-patches:
+	$(PY) -I -B tools/checker.py lint
+
+lint-deep:
+	$(PY) -I -B tools/checker.py lint --deep $(DEEP_ARGS)
+
+format:
+	$(RUFF) check --no-cache --fix tools
+	$(RUFF) format --no-cache tools
+
+digest:
+	@$(PY) -I -B tools/checker.py digest

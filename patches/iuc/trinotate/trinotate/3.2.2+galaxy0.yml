@@ -1,0 +1,19 @@
+# compat for Galaxy PR #25005 (from_work_dir outputs must stay inside the job directory), needed from the 26.1 series
+# authored against tools-iuc 9ebed28fecb (tools/trinotate/trinotate.xml)
+format_version: 1
+kind: compat
+authoring: hand
+needed_from: '26.1'
+galaxy_change:
+- repo: galaxyproject/galaxy
+  pr: 25005
+upstream: []
+reproducibility: identical
+reproducibility_doc: 'With an existing database (cond_download no) and keep_sqlite on, Trinotate.sqlite was a link to the input dataset, so the Trinotate init/LOAD steps updated the input in place and the from_work_dir copy collected the updated file. Galaxy with #25005 refuses that copy and fails the job. The patch copies the input database instead: Trinotate writes the same bytes into the copy, so the sqlite output is identical, and the input dataset is no longer modified. Costs one copy of the database in the job directory. Other jobs are unchanged.'
+reproducibility_reason: the link is replaced by a copy of the same bytes; the tool writes the same output into the copy, so the output is identical and the input is no longer modified
+ops:
+- replace_text:
+    path: command
+    old: ln -s '$cond_download.trinotate_sqlite_in' Trinotate.sqlite
+    new: cp '$cond_download.trinotate_sqlite_in' Trinotate.sqlite
+    occurrences: 1

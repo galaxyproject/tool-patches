@@ -1,0 +1,5 @@
+# Lint dependencies (Python 3.12). galaxy-tool-util brings lxml and PyYAML.
+galaxy-tool-util==26.1.2
+ruff==0.15.13
+mypy==2.4.0
+types-PyYAML

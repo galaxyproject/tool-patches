@@ -1,0 +1,40 @@
+# Project metadata and tooling config. This repository is a Galaxy tool patch collection, not an installable package
+# (there is no build system).
+
+[project]
+name = "tool-patches"
+version = "2026.12.1"
+description = "Tool patches for Galaxy: declarative patches for installed Galaxy tool versions"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+
+[project.urls]
+Repository = "https://github.com/galaxyproject/tool-patches"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+src = ["tools"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = [
+    "E501",  # the formatter owns line length; long messages stay on one line
+    "B905",  # zip(strict=True) would add a raise; the zips here pair equal-length lists by construction
+]
+
+[tool.ruff.lint.isort]
+# galaxy.* imports go last, after the local modules tools/checker.py puts on sys.path.
+section-order = ["future", "standard-library", "third-party", "first-party", "galaxy", "local-folder"]
+
+[tool.ruff.lint.isort.sections]
+galaxy = ["galaxy"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+mypy_path = "tools"
+explicit_package_bases = true
+files = ["tools"]

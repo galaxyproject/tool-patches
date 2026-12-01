@@ -1,0 +1,54 @@
+name: Lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: python -m pip install -r requirements-ci.txt
+      - name: Lint (ruff, mypy, patch collection)
+        run: make lint PY=python
+
+  deep-lint:
+    name: Deep lint (evaluate each file on the contents it names)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: python -m pip install -r requirements-ci.txt
+      # The commits the files are authored against, and their upstream merges, are on the default branches.
+      - name: Clone content repositories (full history)
+        run: |
+          git clone --bare --single-branch --branch main --quiet \
+            https://github.com/galaxyproject/tools-iuc.git .clones/tools-iuc
+          git clone --bare --single-branch --branch master --quiet \
+            https://github.com/bgruening/galaxytools.git .clones/galaxytools
+      - name: Deep lint
+        run: make lint-deep PY=python

@@ -1,0 +1,557 @@
+"""Lint this patch collection, evaluate a patch file against a tool, and apply it.
+
+    python -I -B tools/checker.py lint [--deep --repo OWNER/NAME=PATH ...]
+    python -I -B tools/checker.py check PATCH TOOL_XML [--galaxy-series YY.N]
+    python -I -B tools/checker.py apply PATCH TOOL_XML -o OUT [--galaxy-series YY.N]
+    python -I -B tools/checker.py digest
+
+Run it with a Python that has galaxy-tool-util (requirements-ci.txt). docs/format.md#lint lists the rules.
+"""
+
+import argparse
+import copy
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+
+import yaml  # noqa: E402
+from lxml import etree  # noqa: E402
+
+import engine  # noqa: E402
+import patch_yaml  # noqa: E402
+import spec  # noqa: E402
+
+from galaxy.tool_util.parser.factory import get_tool_source  # noqa: E402
+
+_VERSION_SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~-]*$")
+_FIRST_LINE = re.compile(
+    r"^# compat for Galaxy (?:PR #(?P<pr>\d+)|commit (?P<commit>[0-9a-f]{7,40})) .*needed from the "
+    r"(?P<series>\d{2}\.\d+) series"
+)
+AUTHORED = re.compile(r"authored against (?P<repo>\S+) (?P<commit>[0-9a-f]{7,40}) \((?P<path>[^)\s]+)\)")
+MERGE_STATE = re.compile(r"^# merge state: (\S+)\s*$", re.M)
+
+
+# ---- tools ------------------------------------------------------------------------------------
+
+
+def expand(tool_path):
+    """Macro-expanded root element of a tool XML (Galaxy's expansion)."""
+    return get_tool_source(config_file=str(tool_path)).root
+
+
+def param_model(root, tool_path=None):
+    from galaxy.tool_util.parameters.factory import input_models_for_tool_source
+
+    root = copy.deepcopy(root)
+    for v in list(root.iter("validator", "sanitizer")):
+        v.getparent().remove(v)
+    for o in root.iter("options"):
+        o.attrib.pop("sanitize", None)
+    source = get_tool_source(xml_tree=etree.ElementTree(root), config_file=tool_path)
+    return _strip(input_models_for_tool_source(source).model_dump(mode="json"))
+
+
+def _strip(o):
+    if isinstance(o, dict):
+        return {k: _strip(v) for k, v in o.items() if k not in ("validators", "sanitizer", "help", "label")}
+    if isinstance(o, list):
+        return [_strip(v) for v in o]
+    return o
+
+
+def param_model_change(before, after, tool_path=None):
+    """'same', 'changed' or 'unknown'."""
+    try:
+        return "same" if param_model(before, tool_path) == param_model(after, tool_path) else "changed"
+    except Exception:
+        return "unknown"
+
+
+def evaluate_file(data, root, tool_path=None, galaxy_series=None, with_model=True):
+    """Evaluate a patch file on an expanded tool root: state, per-op states, and on applied content whether apply is
+    idempotent, the selectors match the same node counts afterwards and the parameter model is unchanged."""
+    ops = data["ops"]
+    state, states, patched = engine.apply(root, ops, data.get("needed_from"), galaxy_series)
+    res = {"state": state, "op_states": states}
+    res["touches_requirements"] = any(
+        engine.touches_requirements(root if patched is None else patched, op) for op in ops
+    )
+    if patched is not None:
+        again, _, again_patched = engine.apply(patched, ops, data.get("needed_from"), galaxy_series)
+        res["idempotent"] = again == engine.ALREADY_APPLIED and again_patched is None
+        before, after = engine.selector_counts(root, ops), engine.selector_counts(patched, ops)
+        res["unstable_selectors"] = [i for i, (a, b) in enumerate(zip(before, after)) if a != b]
+        if with_model:
+            res["param_model"] = param_model_change(root, patched, tool_path)
+        res["_patched"] = patched
+    return res
+
+
+# ---- the collection ---------------------------------------------------------------------------
+
+
+def iter_patch_files(collection_root):
+    """Every .yml file under patches/, in the digest's order."""
+    base = os.path.join(collection_root, "patches")
+    for d, _, files in sorted(os.walk(base)):
+        for f in sorted(files):
+            if f.endswith(".yml"):
+                yield os.path.join(d, f)
+
+
+def collection_digest(collection_root):
+    """sha256 over every patches/**/*.yml file: relative path, NUL, raw sha256 of the file's bytes."""
+    h = hashlib.sha256()
+    for p in iter_patch_files(collection_root):
+        h.update(os.path.relpath(p, collection_root).encode() + b"\0")
+        with open(p, "rb") as f:
+            h.update(hashlib.sha256(f.read()).digest())
+    return h.hexdigest()
+
+
+def key_for_path(path, collection_root):
+    rel = os.path.relpath(os.path.abspath(path), os.path.join(os.path.abspath(collection_root), "patches"))
+    parts = rel.split(os.sep)
+    parts[-1] = parts[-1][: -len(".yml")]
+    if len(parts) == 3 and parts[0] == "_local":
+        return {"owner": None, "repo": None, "tool_id": parts[1], "version": parts[2]}
+    if len(parts) == 4 and not parts[0].startswith("_"):
+        return {"owner": parts[0], "repo": parts[1], "tool_id": parts[2], "version": parts[3]}
+    raise ValueError(f"path is not a key: {rel}")
+
+
+def header(text):
+    lines = []
+    for line in text.splitlines():
+        if not line.startswith("#"):
+            break
+        lines.append(line)
+    return lines
+
+
+# ---- static lint ------------------------------------------------------------------------------
+
+
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _lint_needed_from(v, where="needed_from"):
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return [f'{where} must be a quoted string such as "26.1"; YAML read it as the number {v}']
+    if not isinstance(v, str) or not re.fullmatch(spec.NEEDED_FROM, v):
+        return [f'{where} must be one release series "YY.N" (e.g. "26.1"), not {v!r}']
+    return []
+
+
+def _lint_galaxy_change(changes):
+    if not isinstance(changes, list) or not changes:
+        return ["galaxy_change must be a non-empty list of {repo, pr | commit}"]
+    errs = []
+    for j, g in enumerate(changes):
+        refs = [r for r in spec.GALAXY_CHANGE_REFS if isinstance(g, dict) and r in g]
+        if not isinstance(g, dict) or set(g) != {"repo", *refs} or len(refs) != 1:
+            errs.append(f"galaxy_change {j}: needs repo and exactly one of {spec.GALAXY_CHANGE_REFS}")
+            continue
+        if not isinstance(g["repo"], str) or not re.fullmatch(spec.REPO_NAME, g["repo"]):
+            errs.append(f"galaxy_change {j}: repo must be owner/name")
+        if "pr" in g and (not _is_int(g["pr"]) or g["pr"] < 1):
+            errs.append(f"galaxy_change {j}: pr must be a positive integer")
+        if "commit" in g and (not isinstance(g["commit"], str) or not re.fullmatch(spec.GIT_SHA, g["commit"])):
+            errs.append(f"galaxy_change {j}: commit must be 7-40 lowercase hex digits")
+    return errs
+
+
+def _lint_upstream(ups):
+    if not isinstance(ups, list):
+        return ["upstream must be a list"]
+    errs = []
+    for j, u in enumerate(ups):
+        if (
+            not isinstance(u, dict)
+            or not spec.UPSTREAM_KEYS <= set(u) <= spec.UPSTREAM_KEYS | spec.UPSTREAM_OPTIONAL_KEYS
+        ):
+            errs.append(f"upstream {j}: needs exactly {sorted(spec.UPSTREAM_KEYS)}")
+            continue
+        if not isinstance(u["repo"], str) or not re.fullmatch(spec.REPO_NAME, u["repo"]):
+            errs.append(f"upstream {j}: repo must be owner/name")
+        if not _is_int(u["pr"]) or u["pr"] < 1:
+            errs.append(f"upstream {j}: pr must be a positive integer")
+        if not isinstance(u["merge_commit"], str) or not re.fullmatch(r"[0-9a-f]{40}", u["merge_commit"]):
+            errs.append(f"upstream {j}: merge_commit must be 40 lowercase hex digits")
+        if "kind" in u and u["kind"] != spec.COMPAT:
+            errs.append(f"upstream {j}: kind must be compat in this collection")
+    return errs
+
+
+def _lint_op(i, op):
+    errs = []
+    try:
+        kind, body = engine.unpack(op)
+    except engine.OpError as e:
+        return [f"op {i}: {e}"]
+    if "kind" in op and op["kind"] != spec.COMPAT:
+        errs.append(f"op {i}: kind must be compat in this collection")
+    if "needed_from" in op:
+        errs += _lint_needed_from(op["needed_from"], f"op {i}: needed_from")
+    need = spec.OP_FIELDS[kind]
+    if not isinstance(body, dict) or set(body) != need:
+        return errs + [f"op {i} {kind}: fields must be {sorted(need)}"]
+    if not _is_int(body["occurrences"]) or body["occurrences"] < 1:
+        errs.append(f"op {i}: occurrences must be an exact positive integer")
+    target = body.get("path", body.get("parent"))
+    if not isinstance(target, str):
+        return errs + [f"op {i}: the selector must be a string"]
+    for fk in ("old", "new"):
+        if fk in body and (not isinstance(body[fk], str) or not body[fk]):
+            errs.append(f"op {i}: {fk} must be a non-empty string")
+    if errs:
+        return errs
+    if kind == "replace_text" and body["old"] == body["new"]:
+        errs.append(f"op {i}: old == new")
+    if kind == "replace_element" and target in (".", ""):
+        errs.append(f"op {i}: replace_element on the tool root is forbidden")
+    attrs = "|".join(spec.FORBIDDEN_ROOT_ATTRS)
+    if re.search(rf"(^|/)\.?/?@({attrs})\b", target):
+        errs.append(f"op {i}: the selector targets a tool identity attribute")
+    if re.search(r"requirement|container", target):
+        errs.append(f"op {i}: compat ops can't touch requirements")
+    try:
+        if target not in (".", ""):
+            etree.Element("tool").findall(target)
+    except SyntaxError as e:
+        errs.append(f"op {i}: invalid selector {target!r}: {e}")
+    if kind == "add_element":
+        pos = body["position"]
+        if pos not in ("first", "last") and not re.fullmatch(r"(before|after):\S.*", str(pos)):
+            errs.append(f"op {i}: position must be first, last, before:<child path> or after:<child path>")
+    for fk in ("old", "new"):
+        if kind == "replace_text" or fk not in body:
+            continue
+        try:
+            frag = engine.parse_fragment(body[fk])
+        except etree.XMLSyntaxError as e:
+            errs.append(f"op {i}: {fk} is not an XML fragment: {e}")
+            continue
+        if frag.tag == "tool":
+            errs.append(f"op {i}: a fragment may not be a <tool> element")
+        if any(isinstance(x.tag, str) and x.tag in spec.REQUIREMENT_TAGS for x in frag.iter()):
+            errs.append(f"op {i}: compat ops can't touch requirements")
+    return errs
+
+
+def lint_patch(data):
+    """Static checks of one patch file's data; a list of error strings."""
+    if not isinstance(data, dict):
+        return ["file is not a mapping"]
+    errs = [f"unknown key {k}" for k in data if k not in spec.TOP_LEVEL_ORDER]
+    errs += [f"{k} is required" for k in spec.REQUIRED_KEYS if k not in data]
+    if data.get("format_version") != spec.FORMAT_VERSION:
+        errs.append("format_version must be 1")
+    if data.get("kind") not in spec.COLLECTION_KINDS:
+        errs.append(f"kind must be one of {spec.COLLECTION_KINDS} in this collection")
+    if "authoring" in data and data["authoring"] not in spec.AUTHORING:
+        errs.append(f"authoring must be one of {spec.AUTHORING}")
+    if "needed_from" in data:
+        errs += _lint_needed_from(data["needed_from"])
+    if "galaxy_change" in data:
+        errs += _lint_galaxy_change(data["galaxy_change"])
+    errs += _lint_upstream(data.get("upstream", []))
+    if "reproducibility" in data and data["reproducibility"] != "identical":
+        errs.append("compat ops must be reproducibility: identical")
+    for k in ("reproducibility_doc", "reproducibility_reason"):
+        if k in data and (not isinstance(data[k], str) or data[k].strip() in ("", "TODO")):
+            errs.append(f"{k} must be a non-empty string")
+    if "param_model" in data and data["param_model"] != "unknown":
+        errs.append("param_model may only be 'unknown'")
+    ops = data.get("ops")
+    if "ops" in data and (not isinstance(ops, list) or not ops):
+        errs.append("ops must be a non-empty list")
+    elif isinstance(ops, list):
+        for i, op in enumerate(ops):
+            errs += _lint_op(i, op)
+    return errs
+
+
+def lint_header(lines, data):
+    """The header rules (docs/format.md#header)."""
+    if not lines:
+        return ["the file needs a header (docs/format.md#header)"]
+    errs = []
+    m = _FIRST_LINE.match(lines[0])
+    if not m:
+        errs.append(
+            "the first line must be '# compat for Galaxy PR #<n> (...)' or '# compat for Galaxy commit <sha> (...)', ending 'needed from the <YY.N> series'"
+        )
+    elif isinstance(data, dict):
+        changes = data.get("galaxy_change") if isinstance(data.get("galaxy_change"), list) else []
+        named = {("pr", str(g.get("pr"))) for g in changes if isinstance(g, dict) and "pr" in g}
+        named |= {("commit", str(g.get("commit"))) for g in changes if isinstance(g, dict) and "commit" in g}
+        ref = ("pr", m["pr"]) if m["pr"] else ("commit", m["commit"])
+        if ref[0] == "pr" and ref not in named:
+            errs.append(f"the first line names Galaxy PR #{m['pr']}, which galaxy_change doesn't list")
+        if ref[0] == "commit" and not any(k == "commit" and v.startswith(ref[1]) for k, v in named):
+            errs.append(f"the first line names Galaxy commit {m['commit']}, which galaxy_change doesn't list")
+        if m["series"] != data.get("needed_from"):
+            errs.append(f"the first line says {m['series']}, but needed_from is {data.get('needed_from')!r}")
+    text = "\n".join(lines)
+    if not AUTHORED.search(text):
+        errs.append("the header needs an 'authored against <repo> <commit> (<path>)' line")
+    for bad in re.findall(r"authored against .*", text):
+        if not AUTHORED.search(bad):
+            errs.append(f"malformed authored-against line: {bad!r}")
+    states = MERGE_STATE.findall(text)
+    if len(states) > 1:
+        errs.append("at most one merge state line")
+    if states and states[0] not in (engine.APPLIED, engine.MISMATCH):
+        errs.append("the merge state must be applied or mismatch")
+    if states and isinstance(data, dict) and not data.get("upstream"):
+        errs.append("a merge state line is only for a file with upstream entries")
+    return errs
+
+
+def lint_key(key):
+    errs = []
+    v = key["version"]
+    if not _VERSION_SAFE.match(v) or v in (".", ".."):
+        errs.append(f"version not path-safe: {v}")
+    if key["owner"] is None and re.match(r"^(CONVERTER_|__)", key["tool_id"]):
+        errs.append("no keys for Galaxy-bundled tools (converters, __internal__ tools)")
+    return errs
+
+
+# ---- deep lint: evaluate each file on the contents it names -----------------------------------
+
+
+class Contents:
+    """Tool contents read from local git clones of the content repositories, extracted with `git archive`."""
+
+    def __init__(self, repos, clones_dir):
+        self.repos = repos  # owner/name -> clone path
+        self.clones_dir = clones_dir
+        self.tmp = tempfile.TemporaryDirectory(prefix="tool-patches-")
+        self._n = 0
+
+    def release(self):
+        """Delete the extracted contents (called after each file, so extracts don't accumulate)."""
+        for name in os.listdir(self.tmp.name):
+            shutil.rmtree(os.path.join(self.tmp.name, name), ignore_errors=True)
+
+    def clone(self, repo):
+        path = self.repos.get(repo) or os.path.join(self.clones_dir, repo.split("/")[1])
+        return path if os.path.isdir(path) else None
+
+    def _git(self, clone, *args):
+        return subprocess.run(["git", "-C", clone, *args], capture_output=True, check=False)
+
+    def _extract(self, clone, commit, dirs):
+        self._n += 1
+        dest = os.path.join(self.tmp.name, str(self._n))
+        os.makedirs(dest)
+        r = self._git(clone, "archive", "--format=tar", commit, "--", *sorted(dirs))
+        if r.returncode:
+            raise LookupError(r.stderr.decode(errors="replace").strip())
+        with tarfile.open(fileobj=io.BytesIO(r.stdout)) as tar:
+            tar.extractall(dest, filter="data")
+        return dest
+
+    def expand(self, repo, commit, path):
+        """(root, tool path) of the expanded tool at path in commit of repo; raises LookupError."""
+        clone = self.clone(repo)
+        if clone is None:
+            raise LookupError(f"no clone of {repo} (pass --repo {repo}=PATH, or clone it into {self.clones_dir})")
+        if self._git(clone, "cat-file", "-e", f"{commit}^{{commit}}").returncode:
+            raise LookupError(f"commit {commit} not in the clone at {clone}")
+        if self._git(clone, "cat-file", "-e", f"{commit}:{path}").returncode:
+            raise LookupError(f"{path} absent at {commit}")
+        dirs = {os.path.dirname(path) or "."}
+        for _ in range(4):  # add the directories of macro files the tool imports from outside its own
+            base = self._extract(clone, commit, dirs)
+            try:
+                tool = os.path.join(base, path)
+                return expand(tool), tool
+            except FileNotFoundError as e:
+                missing = os.path.relpath(os.path.realpath(str(e.filename or "")), os.path.realpath(base))
+                if not e.filename or missing.startswith(".."):
+                    raise
+                dirs.add(os.path.dirname(missing) or ".")
+        raise LookupError(f"{path} at {commit} did not expand")
+
+
+def deep_lint(data, lines, contents):
+    """Evaluate a file on each content it was authored against (applied, idempotent, stable selectors, the same
+    parameter model) and on each upstream merge (the merge state line's state, default already_applied)."""
+    errs = []
+    text = "\n".join(lines)
+    states = MERGE_STATE.findall(text)
+    want_merge = states[0] if states else engine.ALREADY_APPLIED
+    paths = []
+    for m in AUTHORED.finditer(text):
+        repo = spec.SHORT_REPOS.get(m["repo"], m["repo"])
+        if "/" not in repo:
+            errs.append(f"authored against {m['repo']}: write the repository as owner/name")
+            continue
+        where = f"{m['repo']} {m['commit'][:11]} ({m['path']})"
+        paths.append((repo, m["path"]))
+        try:
+            root, tool = contents.expand(repo, m["commit"], m["path"])
+        except (LookupError, OSError, etree.XMLSyntaxError) as e:
+            errs.append(f"{where}: content not found: {e}")
+            continue
+        r = evaluate_file(data, root, tool, with_model=data.get("param_model") != "unknown")
+        if r["state"] != engine.APPLIED:
+            errs.append(f"{where}: {r['state']}, expected applied")
+        elif r["touches_requirements"]:
+            errs.append(f"{where}: an op reaches into requirements")
+        elif not r["idempotent"]:
+            errs.append(f"{where}: apply is not idempotent")
+        elif r["unstable_selectors"]:
+            errs.append(f"{where}: op(s) {r['unstable_selectors']} match a different node count after patching")
+        elif r.get("param_model", "same") != "same":
+            errs.append(f"{where}: parameter model {r['param_model']} after patching")
+    for u in data.get("upstream") or []:
+        merge_paths = sorted({path for repo, path in paths if repo == u["repo"]})
+        if not merge_paths:
+            errs.append(f"{u['repo']}#{u['pr']}: no authored-against content in {u['repo']} to find the tool at")
+        for path in merge_paths:
+            where = f"{u['repo']}#{u['pr']} merge {u['merge_commit'][:11]} ({path})"
+            try:
+                root, tool = contents.expand(u["repo"], u["merge_commit"], path)
+            except (LookupError, OSError, etree.XMLSyntaxError) as e:
+                errs.append(f"{where}: content not found: {e}")
+                continue
+            state = evaluate_file(data, root, tool, with_model=False)["state"]
+            if state != want_merge:
+                errs.append(f"{where}: {state}, expected {want_merge}")
+    return errs
+
+
+# ---- commands ---------------------------------------------------------------------------------
+
+
+def lint_collection(collection_root, contents=None):
+    problems = {}
+    n = 0
+    for p in iter_patch_files(collection_root):
+        n += 1
+        rel = os.path.relpath(p, collection_root)
+        try:
+            key = key_for_path(p, collection_root)
+            with open(p, encoding="utf-8") as f:
+                text = f.read()
+            data = yaml.safe_load(text)
+            lines = header(text)
+            errs = lint_key(key) + lint_patch(data) + lint_header(lines, data) + patch_yaml.layout_problems(text)
+            if contents is not None and not errs:
+                try:
+                    errs = deep_lint(data, lines, contents)
+                finally:
+                    contents.release()
+        except Exception as e:  # noqa: BLE001
+            errs = [f"{type(e).__name__}: {e}"]
+        if errs:
+            problems[rel] = errs
+    for d, _, files in os.walk(os.path.join(collection_root, "patches")):
+        for f in files:
+            if not f.endswith(".yml"):
+                problems[os.path.relpath(os.path.join(d, f), collection_root)] = [
+                    "only .yml files belong under patches/"
+                ]
+    cpath = os.path.join(collection_root, "collection.yml")
+    with open(cpath) as f:
+        c = yaml.safe_load(f)
+    cerrs = []
+    if not isinstance(c, dict) or set(c) != spec.COLLECTION_KEYS:
+        cerrs.append(f"keys must be {sorted(spec.COLLECTION_KEYS)}")
+    elif c["format_version"] != spec.FORMAT_VERSION:
+        cerrs.append("format_version must be 1")
+    elif not re.fullmatch(r"\d{4}\.\d{2}\.\d{2}", str(c["version"])):
+        cerrs.append("version must be a CalVer date YYYY.MM.DD (quoted)")
+    if isinstance(c, dict) and c.get("digest") != collection_digest(collection_root):
+        cerrs.append("digest is stale (run make digest)")
+    if cerrs:
+        problems["collection.yml"] = cerrs
+    return n, problems
+
+
+def _repos(pairs):
+    out = {}
+    for pair in pairs:
+        name, sep, path = pair.partition("=")
+        if not sep or not re.fullmatch(spec.REPO_NAME, name):
+            raise SystemExit(f"--repo takes OWNER/NAME=PATH, not {pair!r}")
+        out[name] = os.path.abspath(os.path.expanduser(path))
+    return out
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="checker")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    lp = sub.add_parser("lint", help="lint every file in the collection")
+    lp.add_argument("collection", nargs="?", default=ROOT)
+    lp.add_argument("--deep", action="store_true", help="also evaluate each file on the contents it names")
+    lp.add_argument("--repo", action="append", default=[], metavar="OWNER/NAME=PATH", help="a content clone")
+    lp.add_argument(
+        "--clones",
+        default=os.environ.get("TOOL_PATCHES_CLONES") or os.path.join(ROOT, ".clones"),
+        help="directory of content clones named by repository (default $TOOL_PATCHES_CLONES or .clones/)",
+    )
+    for name, helptext in (("check", "evaluate a patch file against a tool XML"), ("apply", "write the patched XML")):
+        p = sub.add_parser(name, help=helptext)
+        p.add_argument("patch")
+        p.add_argument("tool")
+        p.add_argument(
+            "--galaxy-series", help='running Galaxy series "YY.N"; ops needed from a later series are skipped'
+        )
+        if name == "apply":
+            p.add_argument("-o", "--output", required=True)
+    sub.add_parser("digest", help="print the digest collection.yml should carry")
+    args = ap.parse_args(argv)
+    if args.cmd == "digest":
+        print(collection_digest(ROOT))
+        return 0
+    if args.cmd == "lint":
+        contents = Contents(_repos(args.repo), args.clones) if args.deep else None
+        n, problems = lint_collection(args.collection, contents)
+        for p, errs in problems.items():
+            for e in errs:
+                print(f"{p}: {e}")
+        print(f"{n} files, {len(problems)} with problems")
+        return 1 if problems else 0
+    with open(args.patch, encoding="utf-8") as f:
+        data = yaml.safe_load(f)
+    errs = lint_patch(data)
+    if errs:
+        print("lint:", errs, file=sys.stderr)
+        return 2
+    root = expand(args.tool)
+    res = evaluate_file(data, root, args.tool, args.galaxy_series)
+    patched = res.pop("_patched", None)
+    res["expanded_sha256"] = hashlib.sha256(etree.tostring(root, method="c14n")).hexdigest()
+    print(json.dumps(res, indent=1))
+    if args.cmd == "apply":
+        if patched is None:
+            print(f"not applied: {res['state']}", file=sys.stderr)
+            return 1
+        with open(args.output, "wb") as f:
+            f.write(etree.tostring(patched, xml_declaration=True, encoding="utf-8"))
+    if res.get("unstable_selectors") or res.get("idempotent") is False:
+        print("selectors must match the same node count after patching and apply must be idempotent", file=sys.stderr)
+        return 3
+    return 0 if res["state"] in (engine.APPLIED, engine.ALREADY_APPLIED, engine.SKIPPED) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
