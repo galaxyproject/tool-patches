@@ -2,7 +2,6 @@
 # authored against tools-iuc 31c31d8e106 (tools/hicexplorer/hicCorrectMatrix.xml)
 format_version: 1
 kind: compat
-authoring: hand
 needed_from: '26.1'
 galaxy_change:
 - repo: galaxyproject/galaxy

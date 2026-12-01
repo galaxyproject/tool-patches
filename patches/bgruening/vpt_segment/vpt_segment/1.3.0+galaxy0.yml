@@ -2,7 +2,6 @@
 # authored against galaxytools 62e914699a5 (tools/vpt/vpt_segment.xml)
 format_version: 1
 kind: compat
-authoring: hand
 needed_from: '26.1'
 galaxy_change:
 - repo: galaxyproject/galaxy

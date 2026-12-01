@@ -70,7 +70,6 @@ Unknown keys are rejected. Files list the fields in this order (`spec.TOP_LEVEL_
 |---|---|---|---|
 | `format_version` | int | yes | `1` |
 | `kind` | `compat` | yes | the only kind lint accepts today |
-| `authoring` | `hand` | no | marks a hand-written file |
 | `needed_from` | quoted `"YY.N"` | yes | see [needed_from](#needed_from) |
 | `galaxy_change` | list | yes | see [galaxy_change](#galaxy_change) |
 | `upstream` | list | no | see [upstream](#upstream); `[]` and omitting it mean the same |

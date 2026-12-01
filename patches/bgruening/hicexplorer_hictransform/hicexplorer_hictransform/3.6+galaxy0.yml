@@ -3,7 +3,6 @@
 # merge state: applied
 format_version: 1
 kind: compat
-authoring: hand
 needed_from: '26.1'
 galaxy_change:
 - repo: galaxyproject/galaxy

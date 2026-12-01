@@ -7,7 +7,6 @@ COMPAT = "compat"
 COLLECTION_KINDS = (COMPAT,)
 
 LEVELS = ("identical", "rejects_inputs", "unusual_inputs", "ordinary_inputs")
-AUTHORING = ("hand",)
 
 OP_KINDS = ("replace_text", "replace_element", "add_element")
 OP_FIELDS = {
@@ -36,7 +35,6 @@ UPSTREAM_OPTIONAL_KEYS = {"kind"}
 TOP_LEVEL_ORDER = (
     "format_version",
     "kind",
-    "authoring",
     "needed_from",
     "galaxy_change",
     "upstream",

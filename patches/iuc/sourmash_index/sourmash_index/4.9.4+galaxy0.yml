@@ -2,7 +2,6 @@
 # authored against tools-iuc 1817a2fd2bf (tools/sourmash/sourmash_index.xml)
 format_version: 1
 kind: compat
-authoring: hand
 needed_from: '26.1'
 galaxy_change:
 - repo: galaxyproject/galaxy

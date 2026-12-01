@@ -2,7 +2,6 @@
 # authored against tools-iuc d365473052e (tools/crispr_studio/crispr_studio.xml)
 format_version: 1
 kind: compat
-authoring: hand
 needed_from: '26.1'
 galaxy_change:
 - repo: galaxyproject/galaxy

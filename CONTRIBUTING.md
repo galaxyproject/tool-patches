@@ -25,7 +25,6 @@ make lint
    # authored against tools-iuc <commit, 11 digits> (<tool path>)
    format_version: 1
    kind: compat
-   authoring: hand
    needed_from: '<YY.N>'
    galaxy_change:
    - repo: galaxyproject/galaxy

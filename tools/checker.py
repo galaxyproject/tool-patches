@@ -262,8 +262,6 @@ def lint_patch(data):
         errs.append("format_version must be 1")
     if data.get("kind") not in spec.COLLECTION_KINDS:
         errs.append(f"kind must be one of {spec.COLLECTION_KINDS} in this collection")
-    if "authoring" in data and data["authoring"] not in spec.AUTHORING:
-        errs.append(f"authoring must be one of {spec.AUTHORING}")
     if "needed_from" in data:
         errs += _lint_needed_from(data["needed_from"])
     if "galaxy_change" in data:
