@@ -64,6 +64,21 @@ Say in the description:
 - the contents you checked the patch on (they are the `authored against` lines);
 - the job runs, if you made them: the unpatched tool before the change, the patched tool after it, and whether the outputs were byte-identical.
 
+## Documentation site
+
+The docs also render as a [docsify](https://docsify.js.org/) site. docsify renders the Markdown in the browser, so nothing is generated or copied. `make docs-serve` serves it on `http://127.0.0.1:8351/` (`DOCS_PORT=N` for another port); stop it with Ctrl-C. The browser loads docsify and its plugins from jsDelivr, so the preview needs network access.
+
+The site root is the repository root, so a page's address on the site is its path in the repository, and links between docs work as they do on GitHub. The site's files are `index.html` (docsify, its plugins and their settings), `_sidebar.md` (the navigation) and `.nojekyll`.
+
+To add a page:
+
+1. Write it as `docs/<name>.md`, starting with a `# Title` heading.
+2. Link to other docs with relative links, as on GitHub: from a page in `docs/`, `format.md#ops` reaches a section of the format and `../README.md` the README. An anchor is a heading's GitHub slug, or an explicit `<a id="...">` on its own line before the heading it marks. A link to a file that isn't Markdown, such as `LICENSE`, opens the file itself.
+3. Add it to `_sidebar.md`, under the section it belongs to: `Start here`, `Writing patches` or `Reference`. A new section is a new top-level item. Sidebar links start with `/`, the repository root, like the entries already there, because docsify resolves them against the page being shown.
+4. Run `make docs-serve` and check that the page and its links render.
+
+Leave `index.html` alone for a new page. Change it only to change the site as a whole.
+
 ## For coding agents
 
 - Edit only `patches/`, `collection.yml`, `README.md`'s table, and `docs/` or `tools/` when asked. Never hand-edit `digest`: run `make digest`.

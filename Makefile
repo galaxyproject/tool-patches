@@ -5,16 +5,19 @@ RUFF ?= $(if $(wildcard $(BIN)ruff),$(BIN)ruff,ruff)
 MYPY ?= $(if $(wildcard $(BIN)mypy),$(BIN)mypy,mypy)
 # Extra checker lint --deep arguments, e.g. --repo galaxyproject/tools-iuc=PATH
 DEEP_ARGS ?=
+# docs-serve: the local port for the docsify site
+DOCS_PORT ?= 8351
 
 export PYTHONDONTWRITEBYTECODE := 1
 
-.PHONY: help lint ruff mypy lint-patches lint-deep format digest
+.PHONY: help lint ruff mypy lint-patches lint-deep format digest docs-serve
 
 help:
 	@echo "lint         ruff, ruff format --check, mypy, and lint of every patch file"
 	@echo "lint-deep    lint, plus evaluate each file on the contents it names (needs content clones; DEEP_ARGS=\"--repo OWNER/NAME=PATH\")"
 	@echo "format       ruff --fix and ruff format"
 	@echo "digest       print the digest collection.yml should carry"
+	@echo "docs-serve   serve the docsify documentation site on http://127.0.0.1:$(DOCS_PORT)/ (DOCS_PORT=N)"
 	@echo "PY=$(PY)"
 
 lint: ruff mypy lint-patches
@@ -38,3 +41,7 @@ format:
 
 digest:
 	@$(PY) -I -B tools/checker.py digest
+
+docs-serve:
+	@echo "docs site: http://127.0.0.1:$(DOCS_PORT)/"
+	$(PY) -I -B -m http.server --bind 127.0.0.1 --directory . $(DOCS_PORT)
