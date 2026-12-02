@@ -70,6 +70,8 @@ The docs also render as a [docsify](https://docsify.js.org/) site. docsify rende
 
 The site root is the repository root, so a page's address on the site is its path in the repository, and links between docs work as they do on GitHub. The site's files are `index.html` (docsify, its plugins and their settings), `_sidebar.md` (the navigation) and `.nojekyll`.
 
+The site is published at https://galaxyproject.github.io/tool-patches/. On every push to `main` that changes the docs, `.github/workflows/docs.yml` copies the site's files (`index.html`, `_sidebar.md`, `.nojekyll`, README, CONTRIBUTING, LICENSE and `docs/`) to the `gh-pages` branch, which GitHub Pages serves. A new page under `docs/` is published with no change to the workflow; a new top-level file needs adding to its copy step and its `paths` list.
+
 To add a page:
 
 1. Write it as `docs/<name>.md`, starting with a `# Title` heading.
