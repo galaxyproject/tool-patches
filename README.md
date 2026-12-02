@@ -44,7 +44,7 @@ Galaxy matches each installed tool by its Tool Shed owner, repository, tool id a
 Two site options cap what Galaxy applies; neither affects the current patches:
 
 - `tool_patch_reproducibility` (default `ordinary_inputs`): the highest reproducibility impact a patch may have. Every patch here is `identical`, the lowest level, so any setting applies them.
-- `tool_patch_requirement_changes` (default `false`): whether patches may change a tool's requirements. No patch here touches requirements.
+- `tool_patch_requirement_changes` (default `true`): whether patches may change a tool's requirements. No patch here touches requirements.
 
 ## Contributing
 
