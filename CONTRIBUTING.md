@@ -1,0 +1,89 @@
+# Contributing
+
+This repository holds tool patches for Galaxy. Today they are compat patches: small edits to installed tool versions that restore what a Galaxy release changed, with byte-identical job outputs. These instructions are for people and coding agents alike. The file format is in [docs/format.md](docs/format.md).
+
+## Setup
+
+You need Python 3.12.
+
+```sh
+python3.12 -m venv .venv && .venv/bin/pip install -r requirements-ci.txt
+# or: uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requirements-ci.txt
+make lint
+```
+
+`make lint` ends with `N files, 0 with problems`. If it fails with `ModuleNotFoundError`, `PY` is a Python without the dependencies: create the venv above, or pass `PY=.venv/bin/python`.
+
+## Add a compat patch
+
+1. **Find the Galaxy change** (a PR or a commit) that broke the tool, and the first Galaxy release series that has it. That series is `needed_from`, a quoted `"YY.N"`; a change backported to an older release branch is recorded at that branch's series.
+2. **Find the content.** Use the tool's git history (for example tools-iuc) at the commit that holds the version you are patching; that commit goes in the `authored against` line. If several commits hold the same version with different content, check the patch on each and add a line for each.
+3. **Write `patches/<owner>/<repo>/<tool_id>/<version>.yml`**, with the fields in this order:
+
+   ```yaml
+   # compat for Galaxy PR #<n> (<what the change refuses>), needed from the <YY.N> series
+   # authored against tools-iuc <commit, 11 digits> (<tool path>)
+   format_version: 1
+   kind: compat
+   needed_from: '<YY.N>'
+   galaxy_change:
+   - repo: galaxyproject/galaxy
+     pr: <n>
+   upstream: []
+   reproducibility: identical
+   reproducibility_doc: <which jobs the patch affects and how, and why the outputs are the same; end with "Other jobs are unchanged." when that holds>
+   reproducibility_reason: <one sentence on why the outputs are identical>
+   ops:
+   - replace_text:
+       path: command
+       old: <the text before the fix, exactly as in the expanded tool>
+       new: <the text after the fix>
+       occurrences: <exact count>
+   ```
+
+   - Anchor on the expanded tool: macros are already expanded when ops run. Keep `old` short but unique, and count `occurrences` exactly.
+   - `upstream` lists the tool's own upstream PR that made the same fix on a later version, if there is one. When that PR took another approach, its merge doesn't read `already_applied`: add `# merge state: applied` or `# merge state: mismatch`, whichever it reads.
+   - A compat patch must not change job outputs, and must not touch requirements or the tool's id, version or profile. If the only fix changes outputs, it doesn't belong here.
+4. **Check the gate and the anchors** on the tool XML (with its macro files beside it, as in the repository):
+
+   ```sh
+   .venv/bin/python -I -B tools/checker.py check --galaxy-series 26.1 PATCH TOOL.xml   # "state": "applied"
+   .venv/bin/python -I -B tools/checker.py check --galaxy-series 26.0 PATCH TOOL.xml   # "state": "skipped"
+   ```
+
+   `check` exits 3 when apply isn't idempotent or a selector matches a different number of nodes after patching.
+5. **Update `collection.yml`**: set `version` to today's date (`"YYYY.MM.DD"`) and `digest` to the output of `make digest`.
+6. **Run `make lint` and `make lint-deep`**. Deep lint needs a clone of each content repository your files name ([docs/format.md](docs/format.md#lint)); both end with `N files, 0 with problems`.
+7. **Update the table** in [README.md](README.md#whats-in-it).
+
+## Pull requests
+
+Say in the description:
+
+- the Galaxy change, and what a job of the unpatched tool does on a Galaxy with it (the error);
+- the contents you checked the patch on (they are the `authored against` lines);
+- the job runs, if you made them: the unpatched tool before the change, the patched tool after it, and whether the outputs were byte-identical.
+
+## Documentation site
+
+The docs also render as a [docsify](https://docsify.js.org/) site. docsify renders the Markdown in the browser, so nothing is generated or copied. `make docs-serve` serves it on `http://127.0.0.1:8351/` (`DOCS_PORT=N` for another port); stop it with Ctrl-C. The browser loads docsify and its plugins from jsDelivr, so the preview needs network access.
+
+The site root is the repository root, so a page's address on the site is its path in the repository, and links between docs work as they do on GitHub. The site's files are `index.html` (docsify, its plugins and their settings), `_sidebar.md` (the navigation) and `.nojekyll`.
+
+The site is published at https://galaxyproject.github.io/tool-patches/. On every push to `main` that changes the docs, `.github/workflows/docs.yml` copies the site's files (`index.html`, `_sidebar.md`, `.nojekyll`, README, CONTRIBUTING, LICENSE and `docs/`) to the `gh-pages` branch, which GitHub Pages serves. A new page under `docs/` is published with no change to the workflow; a new top-level file needs adding to its copy step and its `paths` list.
+
+To add a page:
+
+1. Write it as `docs/<name>.md`, starting with a `# Title` heading.
+2. Link to other docs with relative links, as on GitHub: from a page in `docs/`, `format.md#ops` reaches a section of the format and `../README.md` the README. An anchor is a heading's GitHub slug, or an explicit `<a id="...">` on its own line before the heading it marks. A link to a file that isn't Markdown, such as `LICENSE`, opens the file itself.
+3. Add it to `_sidebar.md`, under the section it belongs to: `Start here`, `Writing patches` or `Reference`. A new section is a new top-level item. Sidebar links start with `/`, the repository root, like the entries already there, because docsify resolves them against the page being shown.
+4. Run `make docs-serve` and check that the page and its links render.
+
+Leave `index.html` alone for a new page. Change it only to change the site as a whole.
+
+## For coding agents
+
+- Edit only `patches/`, `collection.yml`, `README.md`'s table, and `docs/` or `tools/` when asked. Never hand-edit `digest`: run `make digest`.
+- Write files exactly in the layout lint checks (field order, multi-line values as in [docs/format.md](docs/format.md#reading-multi-line-values)); `make lint` reports any difference.
+- Don't run code from the tool repositories you read; deep lint extracts them with `git archive` and only parses them.
+- Stop and ask when the fix would change outputs, touch requirements, or needs a kind other than `compat`.

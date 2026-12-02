@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Galaxy tool patches</title>
+  <!-- docsify site: renders the repository's Markdown in place. See CONTRIBUTING.md, "Documentation site". -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/docsify@5.1.0/dist/themes/core.min.css" integrity="sha384-EHVG4GyaSD3YEuLBkKV9+uYAxVxDbhmNuPVXRdvHjrC0+eLbs8F7fFiR2aeuXY5S" crossorigin="anonymous">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/docsify@5.1.0/dist/themes/addons/core-dark.min.css" integrity="sha384-0nrMf7u5/wUF0pWYWts1RzfUixk93lq2QuCgzLlH5YIAjqgIqoaZq4H4tuYp1k60" crossorigin="anonymous" media="(prefers-color-scheme: dark)">
+  <style>
+    :root { --theme-color: #25537b; }
+    .markdown-section table { display: block; overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <script>
+    // The settings that name this site.
+    var SITE = {
+      name: 'Galaxy tool patches',
+      repo: 'galaxyproject/tool-patches',
+      searchNamespace: 'tool-patches',
+    };
+
+    // The site root is the repository root, so each page's URL path is its path in the repository and the relative
+    // links GitHub follows work unchanged (relativePath). Sidebar links start with "/" because docsify resolves them
+    // against the page being shown.
+    window.$docsify = {
+      name: SITE.name,
+      repo: SITE.repo,
+      homepage: 'README.md',
+      loadSidebar: true,
+      alias: { '/.*/_sidebar.md': '/_sidebar.md' },
+      relativePath: true,
+      subMaxLevel: 2,
+      auto2top: true,
+      noEmoji: true,
+      search: { namespace: SITE.searchNamespace, depth: 3, placeholder: 'Search', noData: 'No results' },
+      markdown: {
+        renderer: {
+          // A relative link to a file that isn't Markdown (LICENSE, a script, a requirements file) opens the file
+          // itself, resolved like a page link, instead of a page docsify can't find.
+          link: function (token) {
+            var html = this.origin.link.call(this, token);
+            var path = token.href.split(/[?#]/)[0];
+            if (!path || /^([a-z][a-z0-9+.-]*:|\/\/)/i.test(token.href) || /\.md$|\/$/.test(path)) return html;
+            return html.replace('href="#/', 'href="').replace(/^<a /, '<a target="_blank" rel="noopener" ');
+          },
+        },
+      },
+      plugins: [
+        function (hook, vm) {
+          // docsify scrolls only to headings, and lowercases the ?id= of a link. The docs also link to explicit
+          // <a id="..."> anchors: scroll to those, matching the id without case.
+          var rendered = null;
+          function scrollToExplicitId() {
+            var id = vm.route && vm.route.query && vm.route.query.id;
+            var section = document.querySelector('.markdown-section');
+            if (!id || !section) return;
+            if (section.querySelector(':is(h1, h2, h3, h4, h5, h6)[id="' + CSS.escape(id) + '"]')) return;
+            var want = id.toLowerCase();
+            var el = Array.from(section.querySelectorAll('[id]')).find(function (e) { return e.id.toLowerCase() === want; });
+            if (el) el.scrollIntoView();
+          }
+          hook.doneEach(function () {
+            rendered = vm.route.path;
+            scrollToExplicitId();
+          });
+          hook.mounted(function () {
+            window.addEventListener('hashchange', function () {
+              setTimeout(function () {
+                if (vm.route.path === rendered) scrollToExplicitId();
+              });
+            });
+          });
+        },
+      ],
+    };
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/docsify@5.1.0/dist/docsify.min.js" integrity="sha384-hx+mDRaRp2tw2tlDV9AVMMkU5zRLpaEIGGYt3k1ZiWSxGxIzCyP3FceVHUAMb1bI" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/docsify@5.1.0/dist/plugins/search.min.js" integrity="sha384-mkjQDRnwrfyRbChj7+qlTfCEvrsSsxs6VVslNDhuufsMKuF4STph3BezVwzTknga" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/docsify-copy-code@3.0.2/dist/docsify-copy-code.min.js" integrity="sha384-xvU4Qmx14Fe/3hDKuOUUQ8eOzoa7OVTL0vp3amTSv2KY8lCjlrga7DoqecFFOT7j" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.30.0/components/prism-yaml.min.js" integrity="sha384-AKAiycghK0jDCjD+aavMHzDkLzRR7Yzcwh3+xL/295cvyVMe+cxQfyQC8xxGGcI8" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.30.0/components/prism-bash.min.js" integrity="sha384-9WmlN8ABpoFSSHvBGGjhvB3E/D8UkNB9HpLJjBQFC2VSQsM1odiQDv4NbEo+7l15" crossorigin="anonymous"></script>
+</body>
+</html>

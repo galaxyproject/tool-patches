@@ -1,0 +1,211 @@
+# Patch file format
+
+This is the reference for `format_version: 1` as this collection uses it. `tools/checker.py lint` enforces it, with constants from `tools/spec.py`; the [Lint](#lint) section at the end lists the rules.
+
+The format is shared with Galaxy's tool patch support (`lib/galaxy/tool_util/patches`). It defines four file kinds, `security`, `compat`, `python2to3` and `mixed`, plus optional fields such as `advisory`. This collection currently holds `kind: compat` files only, so this page describes the compat subset, and lint accepts nothing else.
+
+<a id="collection-layout"></a>
+## Layout of the collection
+
+| Path | What it is |
+|---|---|
+| `collection.yml` | `name`, `version` (CalVer), `format_version: 1`, `digest` |
+| `patches/<owner>/<repo>/<tool_id>/<version>.yml` | one patch file per tool version; the path is the key |
+| `docs/`, `tools/`, `Makefile`, `.github/` | for contributors; Galaxy never reads them |
+
+Galaxy reads `collection.yml` and `patches/` only, once per process at startup.
+
+### collection.yml
+
+`collection.yml` has exactly the keys `name`, `version`, `format_version` and `digest`.
+
+- `version` is a quoted CalVer date, `"YYYY.MM.DD"`. Set it to the current date in any commit that changes a file under `patches/`. Commits on the same day share one version. Changes to docs or tools alone don't bump it.
+- `digest` is a sha256 over every `patches/**/*.yml` file, walked in sorted order: for each file, the path relative to the repository root, a NUL byte, and the raw sha256 of the file's bytes. `make digest` prints the current value; lint reports `digest is stale` when the stored one differs. Galaxy computes its own digest and doesn't read this field: it is there so that a reviewer sees every change to `patches/` reflected in `collection.yml`.
+
+## Keys and paths
+
+The file path is the key, so a tool version has exactly one file.
+
+| Tool | Path |
+|---|---|
+| Tool Shed tool | `patches/<owner>/<repo>/<tool_id>/<version>.yml` |
+| Not from a Tool Shed | `patches/_local/<tool_id>/<version>.yml` |
+
+- Owner, repository, tool id and version come from the tool's guid (`<shed host>/repos/<owner>/<repo>/<tool_id>/<version>`). The shed host is dropped. A Tool Shed tool never matches a `_local` key.
+- Segments are stored verbatim, case included, and matched exactly. There is no path encoding.
+- The version must match `^[A-Za-z0-9][A-Za-z0-9._+~-]*$`.
+- `_local` tool ids can't start with `CONVERTER_` or `__`: Galaxy's bundled tools never get keys.
+- Only files ending in `.yml` are read.
+
+<a id="header"></a>
+## Header
+
+A patch file starts with YAML comment lines that say where it came from. The header is every line before the first line that doesn't start with `#`. Galaxy ignores it; lint and deep lint read it.
+
+```yaml
+# compat for Galaxy PR #25005 (from_work_dir outputs must stay inside the job directory), needed from the 26.1 series
+# authored against tools-iuc 9f0aeaf0d0b (tools/hicexplorer/hicMergeMatrixBins.xml)
+# merge state: applied
+```
+
+```yaml
+# compat for Galaxy commit 64360a61721 (PR #23404: discovered outputs must stay inside their discovery directory), needed from the 26.1 series
+# authored against galaxytools 62e914699a5 (tools/vpt/vpt_segment.xml)
+```
+
+| Line | Rule |
+|---|---|
+| `# compat for Galaxy PR #<n> (<what changed>), needed from the <YY.N> series` or `# compat for Galaxy commit <sha> (…), …` | the first line. The PR or commit must be in `galaxy_change`, and the series must equal `needed_from` |
+| `# authored against <repo> <commit> (<path>)` | at least one. The content the file was written for: the tool at `<path>` in git commit `<commit>` (7 to 40 hex digits) of `<repo>`, written `tools-iuc`, `galaxytools`, `tools-galaxyp` or `owner/name`. `(<path>)` is one token with no spaces. A file may have several such lines, one per content it was checked on, and deep lint evaluates each |
+| `# merge state: applied` or `# merge state: mismatch` | optional, at most one, and only with `upstream` entries: the state the file reads at its upstream merges when the upstream fix took another approach (default `already_applied`) |
+
+Other `#` lines are free text for the reader.
+
+<a id="top-level-fields"></a>
+## Top-level fields
+
+Unknown keys are rejected. Files list the fields in this order (`spec.TOP_LEVEL_ORDER`), and lint reports a file that doesn't.
+
+| Field | Type | Required | Rules |
+|---|---|---|---|
+| `format_version` | int | yes | `1` |
+| `kind` | `compat` | yes | the only kind lint accepts today |
+| `needed_from` | quoted `"YY.N"` | yes | see [needed_from](#needed_from) |
+| `galaxy_change` | list | yes | see [galaxy_change](#galaxy_change) |
+| `upstream` | list | no | see [upstream](#upstream); `[]` and omitting it mean the same |
+| `reproducibility` | `identical` | yes | compat ops never change job results |
+| `reproducibility_doc` | string | yes | which jobs the patch affects and how; non-empty, not `TODO` |
+| `reproducibility_reason` | string | no | one sentence on why the outputs are unchanged; non-empty when present |
+| `param_model` | `unknown` | no | skips deep lint's parameter-model comparison; only for a tool whose parameter model can't be built |
+| `ops` | list | yes | non-empty; see [Ops](#ops) |
+
+<a id="needed_from"></a>
+### needed_from
+
+The first Galaxy release series whose change breaks the unpatched tool.
+
+- A quoted string `"YY.N"`, such as `"26.1"`; never a point release or a list. YAML reads an unquoted `26.1` as a number, and lint rejects that.
+- It is a gate. Galaxy evaluates the ops only when its own series is at or above it (dev counts as the next series). Below it, the ops are `skipped`, so older Galaxy servers see byte-identical tools.
+- Each release branch is assumed to be at its latest point release. A change backported to an older branch is recorded at that branch's series.
+- An op may carry its own `needed_from`, next to the op type, which overrides the file's value for that op.
+
+<a id="galaxy_change"></a>
+### galaxy_change
+
+A non-empty list of the Galaxy changes that made the ops necessary. Each entry has `repo` (`owner/name`) and exactly one of `pr` (a positive integer) or `commit` (7 to 40 lowercase hex digits).
+
+```yaml
+galaxy_change:
+- repo: galaxyproject/galaxy
+  pr: 25005
+```
+
+The changes this collection covers today are both in the 26.1 series: [galaxyproject/galaxy#25005](https://github.com/galaxyproject/galaxy/pull/25005), "Keep named and from_work_dir outputs inside the job directory", recorded as `pr: 25005`; and [galaxyproject/galaxy#23404](https://github.com/galaxyproject/galaxy/pull/23404), "Harden tool-provided dynamic output collection", recorded by its commit, `commit: 64360a61721e1221e046e9519fbcfbd2aacec633`.
+
+<a id="upstream"></a>
+### upstream
+
+The tool's own upstream PRs that made the same fix on a later version. Each entry has exactly `repo`, `pr` and `merge_commit` (40 hex digits).
+
+```yaml
+upstream:
+- repo: galaxyproject/tools-iuc
+  pr: 4670
+  merge_commit: fa140a9f660eab2459e21b0b637b129d7de24c02
+```
+
+Deep lint evaluates the file at each entry's `merge_commit`, at the paths of the file's `authored against` lines in the same repository, and expects `already_applied` there, or the state of the [merge state line](#header).
+
+<a id="ops"></a>
+## Ops
+
+Each op is a mapping with exactly one op-type key, and optionally `needed_from` next to it.
+
+```yaml
+ops:
+- replace_text:
+    path: command
+    old: ln -s '$cond_download.trinotate_sqlite_in' Trinotate.sqlite
+    new: cp '$cond_download.trinotate_sqlite_in' Trinotate.sqlite
+    occurrences: 1
+```
+
+Ops run on the **macro-expanded** tool tree, never on raw files. Selectors (`path`, `parent`) are lxml ElementPath expressions evaluated with `findall` from the `<tool>` root; `.` or an empty string selects the root itself.
+
+| Op | Fields (exactly these) | Does |
+|---|---|---|
+| `replace_text` | `path`, `old`, `new`, `occurrences` | replaces text inside the matched elements |
+| `replace_element` | `path`, `old`, `new`, `occurrences` | swaps matched elements that equal `old` for `new` |
+| `add_element` | `parent`, `new`, `position`, `occurrences` | inserts `new` into every matched parent |
+
+`occurrences` is always an exact positive integer. There is no "at least" form.
+
+- **replace_text**: `old` and `new` are plain, non-empty, different strings. The op reads and rewrites each matched element's own text (lxml `.text`): for an element with children, that is only the text before the first child. `occurrences` counts `old` summed over all matched elements. A pure deletion has no post-image, so include some context in both.
+- **replace_element**: `old` and `new` are XML fragments with one root element, compared canonically (C14N, ignoring comments, whitespace-only text between children, and the tail). It can't target the tool root, and neither fragment can be a `<tool>` element.
+- **add_element**: `parent` must match exactly `occurrences` elements. `position` is `first`, `last`, `before:<child path>` or `after:<child path>`; the child path must match exactly one direct child of each parent. The op refuses to add a second sibling of a singleton tag (`configfiles`, `command`, `inputs`, `outputs`, `tests`, `requirements`, `stdio`, `help`, `sanitizer`, `valid`), which Galaxy would silently ignore: under an existing `<configfiles>`, add a `<configfile>` instead.
+
+### What ops may not touch
+
+- The tool's identity: no selector may target the root's `@id`, `@version`, `@profile` or `@tool_type`, and `replace_element` may not replace the root.
+- Requirements: compat ops can't touch `requirements`, `requirement` or `container` elements, in a selector or a fragment.
+
+Everything else is patchable, including help and tests, because Galaxy builds its tool index from the patched source.
+
+<a id="reading-multi-line-values"></a>
+### Multi-line values
+
+Patch files are written by `tools/patch_yaml.py`, and lint checks that every file is laid out as it would write it. A multi-line value (most often an `old` or `new`) is written one file line per value line:
+
+- **A literal block** (`|`) whenever a block holds the value exactly. `|-` drops the final line break, `|` keeps one and `|+` keeps all. A digit, as in `|2-`, is the block's indentation beyond the key's own; it is there when the value starts with a space or a line break.
+- **A double-quoted string, one file line per value line**, when a block can't hold the value (a line ends in spaces or a tab, or the value has a tab or another control character). Each file line but the last ends in `\n\`, and a value line that starts with spaces starts with `\ ` (an escaped space).
+
+Single-line values are plain, or quoted where YAML needs it. To see a value as text: `.venv/bin/python -I -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["ops"][0]["replace_text"]["new"])' PATCH`.
+
+<a id="how-a-file-is-evaluated"></a>
+## How a file is evaluated
+
+Each op is classified on the expanded tree. The post-image is checked first, because insertions often have `old` inside `new`.
+
+| Op | POST (already fixed) | PRE (ready to apply) |
+|---|---|---|
+| `replace_text` | `new` occurs exactly `occurrences` times, and no `old` occurs outside an occurrence of `new` | `old` occurs exactly `occurrences` times |
+| `replace_element` | exactly `occurrences` elements equal `new`, and none equal `old` outside them | exactly `occurrences` elements equal `old` |
+| `add_element` | every parent already has a direct child equal to `new` | no parent has it, every position resolves, and no singleton duplicate would be created |
+
+Anything else is NEITHER. The file's ops then give one state:
+
+| Op states | State | Effect |
+|---|---|---|
+| all POST | `already_applied` | nothing: the tool already has the fix |
+| all PRE | `applied` | the ops run in order on a copy; each op is re-checked on the evolving copy |
+| anything else | `mismatch` | nothing; the tool loads unpatched |
+| every op gated out by `needed_from` | `skipped` | nothing; the tool loads unpatched |
+
+Application is atomic: a later op that no longer classifies as PRE discards the copy, and the state becomes `mismatch`. Version strings get reused and content drifts within one version, so the anchors, not the key, decide whether a patch applies.
+
+Two properties must hold wherever a file is `applied`; `checker.py check` and deep lint check them:
+
+- **Idempotence.** Evaluating the patched tree again gives `already_applied`.
+- **Selector invariance.** Every `path`/`parent` matches the same number of nodes before and after patching, or fixed content would report `mismatch` instead of `already_applied`.
+
+<a id="lint"></a>
+## Lint
+
+`make lint` runs ruff and mypy on `tools/`, then `tools/checker.py lint`, which reads the repository only. It prints one line per problem, as `<path>: <message>`, then `N files, M with problems`, and exits 1 when there are problems. It checks:
+
+- **collection.yml**: exactly the four keys, `format_version: 1`, a CalVer `version`, and a current `digest`.
+- **Paths**: every file under `patches/` is a `.yml` key as in [Keys and paths](#keys-and-paths), with a path-safe version.
+- **Fields**: the [top-level fields](#top-level-fields), their types and order, `kind: compat`, `reproducibility: identical`, a quoted `needed_from`, well-formed `galaxy_change` and `upstream` entries.
+- **Ops**: exactly one op type with exactly its fields, an exact positive `occurrences`, `old != new`, parsable selectors and fragments, no identity or requirement targets, a valid `position`.
+- **Header**: the [header rules](#header).
+- **Layout**: key order and the [multi-line value](#reading-multi-line-values) style.
+
+`make lint-deep` adds deep lint: for each file it extracts every content its `authored against` lines name from a local git clone (`git archive`, nothing from the clone is run), expands it with Galaxy's macro expansion, and expects `applied`, an idempotent result, stable selectors, no op that reaches into requirements, and an unchanged parameter model. It then evaluates the file at each `upstream` merge commit and expects `already_applied`, or the merge state line's state. Clones are found as `--repo OWNER/NAME=PATH`, or by repository name under `$TOOL_PATCHES_CLONES` (default `.clones/`):
+
+```sh
+git clone --bare https://github.com/galaxyproject/tools-iuc.git .clones/tools-iuc
+git clone --bare https://github.com/bgruening/galaxytools.git .clones/galaxytools
+make lint-deep
+```
+
+`tools/checker.py check PATCH TOOL.xml [--galaxy-series YY.N]` evaluates one file against one tool and prints the result as JSON; `apply … -o OUT` also writes the patched expanded XML. Without `--galaxy-series`, every op is evaluated.
