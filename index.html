@@ -51,7 +51,7 @@
       plugins: [
         function (hook, vm) {
           // docsify scrolls only to headings, and lowercases the ?id= of a link. The docs also link to explicit
-          // <a id="..."> anchors, some with capitals (L-drift): scroll to those, matching the id without case.
+          // <a id="..."> anchors: scroll to those, matching the id without case.
           var rendered = null;
           function scrollToExplicitId() {
             var id = vm.route && vm.route.query && vm.route.query.id;
