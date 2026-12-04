@@ -63,7 +63,7 @@ make lint
 
 ## Galaxy versions that read these files
 
-Galaxy accepts `provenance` and the upstream keys `dropped`, `variant` and `merge_state` from galaxyproject/galaxy commit TODO(galaxy-commit), the change that adds them to its patch file model. An older Galaxy with tool patch support refuses a file with them as having unknown keys.
+Galaxy accepts `provenance` and the upstream keys `dropped`, `variant` and `merge_state` from galaxyproject/galaxy commit 0dd85530c56 ("Accept provenance fields in tool patch files", on the tool patch branches, not yet in a release), the change that adds them to its patch file model. An older Galaxy with tool patch support refuses a file with them as having unknown keys.
 
 ## Tables of patches by kind
 

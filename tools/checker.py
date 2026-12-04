@@ -269,7 +269,10 @@ def _lint_provenance(prov, data):
     """The provenance mapping (docs/format.md#provenance)."""
     if not isinstance(prov, dict):
         return ["provenance must be a mapping"]
-    errs = [f"provenance: unknown key {k}" for k in prov if k not in spec.PROVENANCE_ORDER]
+    # Galaxy reads provenance as dict[str, Any] and refuses a non-string key (YAML reads unquoted on/no/2026 as
+    # bool or int).
+    errs = [f"provenance: key {k!r} must be a string; quote it" for k in prov if not isinstance(k, str)]
+    errs += [f"provenance: unknown key {k}" for k in prov if isinstance(k, str) and k not in spec.PROVENANCE_ORDER]
     authored = prov.get("authored_against")
     if not isinstance(authored, list) or not authored:
         return errs + ["provenance.authored_against must be a non-empty list"]

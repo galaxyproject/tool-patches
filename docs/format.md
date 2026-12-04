@@ -75,7 +75,7 @@ Unknown keys are rejected. Files list the fields in this order (`spec.TOP_LEVEL_
 | `reproducibility_reason` | string | no | one sentence on why the outputs are unchanged; non-empty when present |
 | `param_model` | `unknown` | no | skips deep lint's parameter-model comparison; only for a tool whose parameter model can't be built |
 | `ops` | list | yes | non-empty; see [Ops](#ops) |
-| `provenance` | mapping | yes | the contents the file was written for; see [provenance](#provenance) |
+| `provenance` | mapping | yes | the contents the file was written for; string keys only (Galaxy refuses others, such as an unquoted `on:`); see [provenance](#provenance) |
 
 <a id="needed_from"></a>
 ### needed_from

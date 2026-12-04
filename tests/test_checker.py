@@ -126,6 +126,14 @@ class StaticLintTest(unittest.TestCase):
         self.assertProblem(patch(provenance={"authored_against": []}), "authored_against must be a non-empty list")
         self.assertProblem(patch(provenance={"authored_against": [authored()], "origin": "x"}), "unknown key origin")
 
+    def test_provenance_keys_are_strings(self):
+        # YAML 1.1 reads an unquoted on: as True and 2026: as an int; Galaxy refuses non-string provenance keys.
+        for key in (True, 2026):
+            self.assertProblem(
+                patch(provenance={"authored_against": [authored()], key: "x"}),
+                f"provenance: key {key!r} must be a string; quote it",
+            )
+
     def test_authored_against_git(self):
         self.assertProblem(
             patch(provenance={"authored_against": [authored(commit=SHA[:11])]}), "commit must be the full sha"
