@@ -7,9 +7,146 @@
   <!-- docsify site: renders the repository's Markdown in place. See CONTRIBUTING.md, "Documentation site". -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/docsify@5.1.0/dist/themes/core.min.css" integrity="sha384-EHVG4GyaSD3YEuLBkKV9+uYAxVxDbhmNuPVXRdvHjrC0+eLbs8F7fFiR2aeuXY5S" crossorigin="anonymous">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/docsify@5.1.0/dist/themes/addons/core-dark.min.css" integrity="sha384-0nrMf7u5/wUF0pWYWts1RzfUixk93lq2QuCgzLlH5YIAjqgIqoaZq4H4tuYp1k60" crossorigin="anonymous" media="(prefers-color-scheme: dark)">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400;1,700&family=Atkinson+Hyperlegible+Mono:wght@400;700&display=swap">
   <style>
-    :root { --theme-color: #25537b; }
+    /* Galaxy theme: Galaxy's brand tokens and Atkinson Hyperlegible, over docsify's core theme. */
+    :root {
+      --gx-dark: #2c3143; --gx-deep: #1a1f2e; --gx-primary: #25537b; --gx-info: #197cd2;
+      --gx-gold: #ffd700; --gx-gold-dark: #d19e00; --gx-hl: #fff489;
+      --gx-page: #edf4fa; --gx-tint: #f1f9fe; --gx-tape: #cde0f0;
+      --gx-grid: #daecf8; --gx-grid-major: #aecce7; --gx-rule: #dee2e6;
+      --gx-grey: #58585a; --gx-shadow: #c9d6e3; --gx-danger: #e31a1e; --gx-ok: #006f50;
+      --gx-mast: linear-gradient(135deg, var(--gx-dark) 0%, var(--gx-primary) 100%);
+
+      --color-bg: #fff;
+      --color-text: var(--gx-dark);
+      --theme-color: var(--gx-primary);
+      --strong-color: var(--gx-dark);
+      --heading-color: var(--gx-dark);
+      --heading-font-weight: 700;
+      --strong-font-weight: 700;
+      --font-family: 'Atkinson Hyperlegible', 'IBM Plex Sans', system-ui, sans-serif;
+      --font-family-mono: 'Atkinson Hyperlegible Mono', 'IBM Plex Mono', ui-monospace, monospace;
+      --font-weight: 400;
+      --border-color: var(--gx-rule);
+      --border-radius: 6px;
+
+      --link-color: var(--gx-primary);
+      --link-color-hover: var(--gx-info);
+      --link-underline-color: var(--gx-grid-major);
+      --link-underline-color-hover: var(--gx-info);
+      --link-underline-thickness: 1px;
+      --link-underline-thickness-hover: 2px;
+      --blockquote-border-color: var(--gx-primary);
+      --blockquote-color: var(--gx-grey);
+      --code-bg: var(--gx-tint);
+      --code-color: var(--gx-dark);
+      --codeblock-bg: var(--gx-tint);
+      --codeblock-comment: var(--gx-grey);
+      --codeblock-keyword: var(--gx-primary);
+      --codeblock-selector: var(--gx-ok);
+      --codeblock-function: #a4161a;
+      --codeblock-tag: var(--gx-primary);
+      --codeblock-property: var(--gx-primary);
+      --codeblock-punctuation: var(--gx-grey);
+      --codeblock-operator: var(--gx-grey);
+      --codeblock-variable: #8a5a00;
+      --codeblock-important: var(--gx-danger);
+      --mark-bg: var(--gx-hl);
+      --mark-color: var(--gx-dark);
+      --table-row-alt-bg: var(--gx-tint);
+      --form-element-bg: #fff;
+      --form-element-border-color: var(--gx-grid-major);
+
+      --sidebar-bg: var(--gx-page);
+      --sidebar-border-color: var(--gx-grid);
+      --sidebar-link-color: var(--gx-dark);
+      --sidebar-link-color-active: var(--gx-primary);
+      --sidebar-group-title-color: var(--gx-primary);
+      --sidebar-name-color: #fff;
+      --sidebar-name-font-size: 1.25rem;
+      --sidebar-name-font-weight: 700;
+      --sidebar-name-margin: 0 0 1.25rem;
+      --sidebar-toggle-bg: var(--gx-grid);
+      --sidebar-toggle-color: var(--gx-primary);
+    }
+
+    /* The masthead: the site name on Galaxy's dark-to-primary band, with a gold bar along its bottom. */
+    .sidebar .app-name {
+      padding: 1.4rem 20px 1.2rem;
+      background:
+        linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px) 0 0 / 16px 16px,
+        linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px) 0 0 / 16px 16px,
+        var(--gx-mast);
+      border-bottom: 4px solid var(--gx-gold);
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+    }
+    .sidebar .app-name a.app-name-link,
+    .sidebar .app-name a.app-name-link:hover { color: #fff; }
+    body.sticky .sidebar { display: flex; flex-direction: column; }
+    .sidebar .app-name { order: -1; flex: none; }
+    .sidebar .search { margin: 0 20px 1rem; flex: none; }
+    .sidebar-nav li.active > a {
+      font-weight: 700;
+      box-shadow: inset 3px 0 0 var(--gx-gold-dark);
+      padding-left: 0.6em;
+    }
+
+    /* Content. */
+    .markdown-section h1 { letter-spacing: -0.02em; }
+    .markdown-section h1, .markdown-section h2 { border-bottom: 1px solid var(--gx-rule); padding-bottom: 0.3em; }
+    .markdown-section pre[data-lang] { border: 1px solid var(--gx-grid); }
     .markdown-section table { display: block; overflow-x: auto; }
+    .markdown-section thead th { background: var(--gx-primary); color: #fff; border-color: var(--gx-primary); }
+    .markdown-section th, .markdown-section td { border-color: var(--gx-rule); }
+    .markdown-section blockquote { background: var(--gx-tint); padding-block: 0.25em; }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --color-bg: var(--gx-deep);
+        --color-text: var(--gx-rule);
+        --strong-color: #fff;
+        --heading-color: #fff;
+        --link-color: var(--gx-grid-major);
+        --link-color-hover: #fff;
+        --link-underline-color: var(--gx-primary);
+        --link-underline-color-hover: var(--gx-grid-major);
+        --blockquote-color: var(--gx-grid-major);
+        --code-bg: var(--gx-dark);
+        --code-color: var(--gx-grid);
+        --codeblock-bg: var(--gx-dark);
+        --codeblock-comment: #9aa3b5;
+        --codeblock-keyword: var(--gx-grid-major);
+        --codeblock-selector: #8fd6b6;
+        --codeblock-function: #f4a6a8;
+        --codeblock-tag: var(--gx-grid-major);
+        --codeblock-property: var(--gx-grid-major);
+        --codeblock-punctuation: #9aa3b5;
+        --codeblock-operator: #9aa3b5;
+        --codeblock-variable: var(--gx-gold);
+        --mark-bg: var(--gx-hl);
+        --mark-color: var(--gx-deep);
+        --table-row-alt-bg: #222838;
+        --form-element-bg: var(--gx-deep);
+        --form-element-border-color: var(--gx-primary);
+        --border-color: var(--gx-dark);
+        --sidebar-bg: var(--gx-dark);
+        --sidebar-border-color: var(--gx-deep);
+        --sidebar-link-color: var(--gx-rule);
+        --sidebar-link-color-active: var(--gx-gold);
+        --sidebar-group-title-color: var(--gx-grid-major);
+        --sidebar-toggle-bg: var(--gx-dark);
+        --sidebar-toggle-color: var(--gx-grid-major);
+      }
+      .sidebar-nav li.active > a { box-shadow: inset 3px 0 0 var(--gx-gold); }
+      .markdown-section h1, .markdown-section h2 { border-bottom-color: var(--gx-dark); }
+      .markdown-section pre[data-lang] { border-color: #3a4157; }
+      .markdown-section th, .markdown-section td { border-color: var(--gx-dark); }
+      .markdown-section blockquote { background: #222838; }
+    }
   </style>
 </head>
 <body>
