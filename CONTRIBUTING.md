@@ -17,12 +17,11 @@ make lint
 ## Add a compat patch
 
 1. **Find the Galaxy change** (a PR or a commit) that broke the tool, and the first Galaxy release series that has it. That series is `needed_from`, a quoted `"YY.N"`; a change backported to an older release branch is recorded at that branch's series.
-2. **Find the content.** Use the tool's git history (for example tools-iuc) at the commit that holds the version you are patching; that commit goes in the `authored against` line. If several commits hold the same version with different content, check the patch on each and add a line for each.
+2. **Find the content.** Use the tool's git history (for example tools-iuc) at the commit that holds the version you are patching; that commit, written as its full sha (`git rev-parse <commit>`), goes in `provenance.authored_against`. If several commits hold the same version with different content, check the patch on each and add an entry for each.
 3. **Write `patches/<owner>/<repo>/<tool_id>/<version>.yml`**, with the fields in this order:
 
    ```yaml
    # compat for Galaxy PR #<n> (<what the change refuses>), needed from the <YY.N> series
-   # authored against tools-iuc <commit, 11 digits> (<tool path>)
    format_version: 1
    kind: compat
    needed_from: '<YY.N>'
@@ -39,10 +38,16 @@ make lint
        old: <the text before the fix, exactly as in the expanded tool>
        new: <the text after the fix>
        occurrences: <exact count>
+   provenance:
+     authored_against:
+     - repo: galaxyproject/tools-iuc
+       commit: <the full sha, 40 digits>
+       path: <tool path>
    ```
 
+   - The `#` header is optional prose for the reader; no tool takes anything from it. Every fact a tool needs is a field ([Header](docs/format.md#header)).
    - Anchor on the expanded tool: macros are already expanded when ops run. Keep `old` short but unique, and count `occurrences` exactly.
-   - `upstream` lists the tool's own upstream PR that made the same fix on a later version, if there is one. When that PR took another approach, its merge doesn't read `already_applied`: add `# merge state: applied` or `# merge state: mismatch`, whichever it reads.
+   - `upstream` lists the tool's own upstream PR that made the same fix on a later version, if there is one. When that PR took another approach, its merge doesn't read `already_applied`: add `merge_state: applied` or `merge_state: mismatch` to the entry, whichever it reads. When the patch takes only part of the PR, add `subset: true` with `dropped` (what it leaves out, and why) or `variant` (how its fix differs from upstream's), or both ([upstream](docs/format.md#upstream)).
    - A compat patch must not change job outputs, and must not touch requirements or the tool's id, version or profile. If the only fix changes outputs, it doesn't belong here.
 4. **Check the gate and the anchors** on the tool XML (with its macro files beside it, as in the repository):
 
@@ -56,6 +61,10 @@ make lint
 6. **Run `make lint` and `make lint-deep`**. Deep lint needs a clone of each content repository your files name ([docs/format.md](docs/format.md#lint)); both end with `N files, 0 with problems`.
 7. **Update the table** in [docs/compat.md](docs/compat.md#the-patches), and the notes under it when a new Galaxy change is involved.
 
+## Galaxy versions that read these files
+
+Galaxy accepts `provenance` and the upstream keys `dropped`, `variant` and `merge_state` from galaxyproject/galaxy commit TODO(galaxy-commit), the change that adds them to its patch file model. An older Galaxy with tool patch support refuses a file with them as having unknown keys.
+
 ## Tables of patches by kind
 
 A kind whose patches can be listed usefully gets its own page with a table of them, and a pull request that adds or removes a patch updates that table. That is encouraged for compat ([docs/compat.md](docs/compat.md)) and for python2to3, once it arrives; it can be left out where a list wouldn't help a reader. The README describes the kinds and links to their pages rather than listing patches.
@@ -65,7 +74,7 @@ A kind whose patches can be listed usefully gets its own page with a table of th
 Say in the description:
 
 - the Galaxy change, and what a job of the unpatched tool does on a Galaxy with it (the error);
-- the contents you checked the patch on (they are the `authored against` lines);
+- the contents you checked the patch on (they are the `provenance.authored_against` entries);
 - the job runs, if you made them: the unpatched tool before the change, the patched tool after it, and whether the outputs were byte-identical.
 
 ## Documentation site
@@ -87,7 +96,8 @@ Leave `index.html` alone for a new page. Change it only to change the site as a 
 
 ## For coding agents
 
-- Edit only `patches/`, `collection.yml`, the table of the kind you're adding to ([docs/compat.md](docs/compat.md)), and `docs/` or `tools/` when asked. Never hand-edit `digest`: run `make digest`.
+- Edit only `patches/`, `collection.yml`, the table of the kind you're adding to ([docs/compat.md](docs/compat.md)), and `docs/`, `tools/` or `tests/` when asked. Never hand-edit `digest`: run `make digest`.
+- When you change `tools/`, run `make test` as well as `make lint`; a new lint rule gets a test in `tests/`.
 - Write files exactly in the layout lint checks (field order, multi-line values as in [docs/format.md](docs/format.md#reading-multi-line-values)); `make lint` reports any difference.
 - Don't run code from the tool repositories you read; deep lint extracts them with `git archive` and only parses them.
 - Stop and ask when the fix would change outputs, touch requirements, or needs a kind other than `compat`.

@@ -49,6 +49,7 @@ patches/         one .yml per tool version; the path is the key
 docs/format.md   the file format and the lint rules
 docs/compat.md   the compat patches, by Galaxy change
 tools/           lint, check and apply (tools/checker.py) and the evaluation engine
+tests/           tests of the lint rules (make test)
 index.html       the documentation site (make docs-serve), with _sidebar.md and .nojekyll
 ```
 
