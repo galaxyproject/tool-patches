@@ -66,7 +66,7 @@ Say in the description:
 
 ## Documentation site
 
-The docs also render as a [docsify](https://docsify.js.org/) site. docsify renders the Markdown in the browser, so nothing is generated or copied. `make docs-serve` serves it on `http://127.0.0.1:8351/` (`DOCS_PORT=N` for another port); stop it with Ctrl-C. The browser loads docsify and its plugins from jsDelivr, so the preview needs network access.
+The docs also render as a [docsify](https://docsify.js.org/) site. docsify renders the Markdown in the browser, so nothing is generated or copied. `make docs-serve` serves it on `http://127.0.0.1:8351/` (`DOCS_PORT=N` for another port); stop it with Ctrl-C. The browser loads docsify and its plugins from jsDelivr and the fonts from Google Fonts, so the preview needs network access. The site uses Galaxy's look: its brand colors, with a light and a dark scheme, and the Atkinson Hyperlegible fonts; the theme is the `<style>` block in `index.html`.
 
 The site root is the repository root, so a page's address on the site is its path in the repository, and links between docs work as they do on GitHub. The site's files are `index.html` (docsify, its plugins and their settings), `_sidebar.md` (the navigation) and `.nojekyll`.
 
