@@ -354,6 +354,14 @@ class Contents:
     def _git(self, clone, *args):
         return subprocess.run(["git", "-C", clone, *args], capture_output=True, check=False)
 
+    def resolve(self, repo, commit):
+        """The full sha of commit in repo's clone, or commit itself when it can't be resolved uniquely."""
+        clone = self.clone(repo)
+        if clone is None:
+            return commit
+        r = self._git(clone, "rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}")
+        return r.stdout.decode().strip() if r.returncode == 0 else commit
+
     def _extract(self, clone, commit, dirs):
         self._n += 1
         dest = os.path.join(self.tmp.name, str(self._n))
@@ -388,9 +396,10 @@ class Contents:
         raise LookupError(f"{path} at {commit} did not expand")
 
 
-def deep_lint(data, lines, contents):
+def deep_lint(data, lines, contents, record=None):
     """Evaluate a file on each content it was authored against (applied, idempotent, stable selectors, the same
-    parameter model) and on each upstream merge (the merge state line's state, default already_applied)."""
+    parameter model) and on each upstream merge (the merge state line's state, default already_applied). When record is
+    a list, each evaluation is appended to it (see lint --report)."""
     errs = []
     text = "\n".join(lines)
     states = MERGE_STATE.findall(text)
@@ -409,6 +418,8 @@ def deep_lint(data, lines, contents):
             errs.append(f"{where}: content not found: {e}")
             continue
         r = evaluate_file(data, root, tool, with_model=data.get("param_model") != "unknown")
+        if record is not None:
+            record.append(_evaluation("authored_against", contents, repo, m["commit"], m["path"], engine.APPLIED, r))
         if r["state"] != engine.APPLIED:
             errs.append(f"{where}: {r['state']}, expected applied")
         elif r["touches_requirements"]:
@@ -430,16 +441,39 @@ def deep_lint(data, lines, contents):
             except (LookupError, OSError, etree.XMLSyntaxError) as e:
                 errs.append(f"{where}: content not found: {e}")
                 continue
-            state = evaluate_file(data, root, tool, with_model=False)["state"]
+            r = evaluate_file(data, root, tool, with_model=False)
+            state = r["state"]
+            if record is not None:
+                upstream = f"{u['repo']}#{u['pr']}"
+                record.append(_evaluation(upstream, contents, u["repo"], u["merge_commit"], path, want_merge, r))
             if state != want_merge:
                 errs.append(f"{where}: {state}, expected {want_merge}")
     return errs
 
 
+def _evaluation(role, contents, repo, commit, path, expected, r):
+    """One deep-lint evaluation as lint --report records it: which content, the state expected and found there, and the
+    checks made on applied content."""
+    out = {
+        "role": role,
+        "repo": repo,
+        "commit": contents.resolve(repo, commit),
+        "path": path,
+        "expected": expected,
+        "found": r["state"],
+    }
+    for k in ("idempotent", "unstable_selectors", "param_model", "touches_requirements"):
+        if k in r and (k != "touches_requirements" or r["state"] == engine.APPLIED):
+            out[k] = r[k]
+    return out
+
+
 # ---- commands ---------------------------------------------------------------------------------
 
 
-def lint_collection(collection_root, contents=None):
+def lint_collection(collection_root, contents=None, report=None):
+    """(number of files, {path: problems}). With contents, deep lint runs on each file that passes static lint; when
+    report is a dict, it gets each file's deep-lint evaluations and problems."""
     problems = {}
     n = 0
     for p in iter_patch_files(collection_root):
@@ -453,14 +487,19 @@ def lint_collection(collection_root, contents=None):
             lines = header(text)
             errs = lint_key(key) + lint_patch(data) + lint_header(lines, data) + patch_yaml.layout_problems(text)
             if contents is not None and not errs:
+                record = [] if report is not None else None
                 try:
-                    errs = deep_lint(data, lines, contents)
+                    errs = deep_lint(data, lines, contents, record)
                 finally:
                     contents.release()
+                if report is not None:
+                    report[rel] = {"evaluations": record}
         except Exception as e:  # noqa: BLE001
             errs = [f"{type(e).__name__}: {e}"]
         if errs:
             problems[rel] = errs
+        if report is not None:
+            report.setdefault(rel, {})["problems"] = errs
     for d, _, files in os.walk(os.path.join(collection_root, "patches")):
         for f in files:
             if not f.endswith(".yml"):
@@ -506,6 +545,11 @@ def main(argv=None):
         default=os.environ.get("TOOL_PATCHES_CLONES") or os.path.join(ROOT, ".clones"),
         help="directory of content clones named by repository (default $TOOL_PATCHES_CLONES or .clones/)",
     )
+    lp.add_argument(
+        "--report",
+        metavar="PATH",
+        help="with --deep, write each file's evaluations (content, expected and found state, checks) and problems as JSON",
+    )
     for name, helptext in (("check", "evaluate a patch file against a tool XML"), ("apply", "write the patched XML")):
         p = sub.add_parser(name, help=helptext)
         p.add_argument("patch")
@@ -521,8 +565,15 @@ def main(argv=None):
         print(collection_digest(ROOT))
         return 0
     if args.cmd == "lint":
+        if args.report and not args.deep:
+            raise SystemExit("--report needs --deep")
         contents = Contents(_repos(args.repo), args.clones) if args.deep else None
-        n, problems = lint_collection(args.collection, contents)
+        report = {} if args.report else None
+        n, problems = lint_collection(args.collection, contents, report)
+        if report is not None:
+            with open(args.report, "w", encoding="utf-8") as f:
+                json.dump({"files": report}, f, indent=1, sort_keys=True)
+                f.write("\n")
         for p, errs in problems.items():
             for e in errs:
                 print(f"{p}: {e}")
