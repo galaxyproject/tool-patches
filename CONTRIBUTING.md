@@ -1,6 +1,6 @@
 # Contributing
 
-This repository holds tool patches for Galaxy. Today they are compat patches: small edits to installed tool versions that restore what a Galaxy release changed, with byte-identical job outputs. These instructions are for people and coding agents alike. The file format is in [docs/format.md](docs/format.md).
+This repository holds tool patches for Galaxy. Today they are compat patches ([docs/compat.md](docs/compat.md)): small edits to installed tool versions that restore what a Galaxy release changed, with byte-identical job outputs. Security and python2to3 patches are coming ([Kinds of patches](README.md#kinds-of-patches)). These instructions are for people and coding agents alike. The file format is in [docs/format.md](docs/format.md).
 
 ## Setup
 
@@ -54,7 +54,11 @@ make lint
    `check` exits 3 when apply isn't idempotent or a selector matches a different number of nodes after patching.
 5. **Update `collection.yml`**: set `version` to today's date (`"YYYY.MM.DD"`) and `digest` to the output of `make digest`.
 6. **Run `make lint` and `make lint-deep`**. Deep lint needs a clone of each content repository your files name ([docs/format.md](docs/format.md#lint)); both end with `N files, 0 with problems`.
-7. **Update the table** in [README.md](README.md#whats-in-it).
+7. **Update the table** in [docs/compat.md](docs/compat.md#the-patches), and the notes under it when a new Galaxy change is involved.
+
+## Tables of patches by kind
+
+A kind whose patches can be listed usefully gets its own page with a table of them, and a pull request that adds or removes a patch updates that table. That is encouraged for compat ([docs/compat.md](docs/compat.md)) and for python2to3, once it arrives; it can be left out where a list wouldn't help a reader. The README describes the kinds and links to their pages rather than listing patches.
 
 ## Pull requests
 
@@ -83,7 +87,7 @@ Leave `index.html` alone for a new page. Change it only to change the site as a 
 
 ## For coding agents
 
-- Edit only `patches/`, `collection.yml`, `README.md`'s table, and `docs/` or `tools/` when asked. Never hand-edit `digest`: run `make digest`.
+- Edit only `patches/`, `collection.yml`, the table of the kind you're adding to ([docs/compat.md](docs/compat.md)), and `docs/` or `tools/` when asked. Never hand-edit `digest`: run `make digest`.
 - Write files exactly in the layout lint checks (field order, multi-line values as in [docs/format.md](docs/format.md#reading-multi-line-values)); `make lint` reports any difference.
 - Don't run code from the tool repositories you read; deep lint extracts them with `git archive` and only parses them.
 - Stop and ask when the fix would change outputs, touch requirements, or needs a kind other than `compat`.

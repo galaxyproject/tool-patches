@@ -5,4 +5,5 @@
 - Writing patches
   - [Contributing](/CONTRIBUTING.md)
 - Reference
+  - [Compat patches](/docs/compat.md)
   - [Patch file format](/docs/format.md)
