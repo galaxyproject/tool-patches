@@ -50,26 +50,13 @@ The file path is the key, so a tool version has exactly one file.
 <a id="header"></a>
 ## Header
 
-A patch file starts with YAML comment lines that say where it came from. The header is every line before the first line that doesn't start with `#`. Galaxy ignores it; lint and deep lint read it.
+A patch file may start with YAML comment lines: the header, every line before the first line that doesn't start with `#`. It is optional prose for the reader, such as the Galaxy change in a sentence. No tool takes anything from it, and Galaxy ignores it.
 
 ```yaml
 # compat for Galaxy PR #25005 (from_work_dir outputs must stay inside the job directory), needed from the 26.1 series
-# authored against tools-iuc 9f0aeaf0d0b (tools/hicexplorer/hicMergeMatrixBins.xml)
-# merge state: applied
 ```
 
-```yaml
-# compat for Galaxy commit 64360a61721 (PR #23404: discovered outputs must stay inside their discovery directory), needed from the 26.1 series
-# authored against galaxytools 62e914699a5 (tools/vpt/vpt_segment.xml)
-```
-
-| Line | Rule |
-|---|---|
-| `# compat for Galaxy PR #<n> (<what changed>), needed from the <YY.N> series` or `# compat for Galaxy commit <sha> (…), …` | the first line. The PR or commit must be in `galaxy_change`, and the series must equal `needed_from` |
-| `# authored against <repo> <commit> (<path>)` | at least one. The content the file was written for: the tool at `<path>` in git commit `<commit>` (7 to 40 hex digits) of `<repo>`, written `tools-iuc`, `galaxytools`, `tools-galaxyp` or `owner/name`. `(<path>)` is one token with no spaces. A file may have several such lines, one per content it was checked on, and deep lint evaluates each |
-| `# merge state: applied` or `# merge state: mismatch` | optional, at most one, and only with `upstream` entries: the state the file reads at its upstream merges when the upstream fix took another approach (default `already_applied`) |
-
-Other `#` lines are free text for the reader.
+Everything a tool reads is a field: the contents a file was written for are in [`provenance`](#provenance), and the state an upstream merge reads is the entry's [`merge_state`](#upstream). Lint refuses a comment shaped like metadata, in the header or anywhere else in the file, a whole line or the end of one, and names the field that holds it here: a comment containing `authored against`, `merge state:`, `review finding (`, `advisory (review finding` or `_lost_and_found:`, or a `dropped:` or `variant:` note at its start or after `;`, `,` or `(`, in any case and with any spacing. The list is shared with Galaxy's other patch collections, so some of its shapes have no field in this one; lint says those aren't written in a comment. Lines inside a multi-line value, such as a `##` Cheetah comment in an `old` or `new`, are content, not comments.
 
 <a id="top-level-fields"></a>
 ## Top-level fields
@@ -88,6 +75,7 @@ Unknown keys are rejected. Files list the fields in this order (`spec.TOP_LEVEL_
 | `reproducibility_reason` | string | no | one sentence on why the outputs are unchanged; non-empty when present |
 | `param_model` | `unknown` | no | skips deep lint's parameter-model comparison; only for a tool whose parameter model can't be built |
 | `ops` | list | yes | non-empty; see [Ops](#ops) |
+| `provenance` | mapping | yes | the contents the file was written for; string keys only (Galaxy refuses others, such as an unquoted `on:`); see [provenance](#provenance) |
 
 <a id="needed_from"></a>
 ### needed_from
@@ -115,16 +103,51 @@ The changes this collection covers today are both in the 26.1 series: [galaxypro
 <a id="upstream"></a>
 ### upstream
 
-The tool's own upstream PRs that made the same fix on a later version. Each entry has exactly `repo`, `pr` and `merge_commit` (40 hex digits).
+The tool's own upstream PRs that made the same fix on a later version. Each entry has `repo`, `pr` and `merge_commit` (40 hex digits), and optionally the keys below. They are written in the order `kind`, `repo`, `pr`, `merge_commit`, `subset`, `dropped`, `variant`, `merge_state`.
+
+| Key | Rules |
+|---|---|
+| `kind` | the kind of fix the PR made; `compat` in this collection |
+| `subset` | `true` when the patch takes only part of the PR; written only as `true` |
+| `dropped` | with `subset: true`: what the patch leaves out of the PR, and why. A non-empty string |
+| `variant` | with `subset: true`: how the patch's fix differs from upstream's code. A non-empty string |
+| `merge_state` | `applied` or `mismatch`: the state the file reads at this entry's `merge_commit`, when the upstream fix took another approach. Absent means `already_applied` |
+
+An entry with `subset: true` needs at least one of `dropped` and `variant`, and neither is allowed without it. They are separate because a part left out and a fix done differently call for different scrutiny.
 
 ```yaml
 upstream:
 - repo: galaxyproject/tools-iuc
-  pr: 4670
-  merge_commit: fa140a9f660eab2459e21b0b637b129d7de24c02
+  pr: 6112
+  merge_commit: 8586409c5f329eaf75902eedc3d29a6e82560788
+  merge_state: applied
 ```
 
-Deep lint evaluates the file at each entry's `merge_commit`, at the paths of the file's `authored against` lines in the same repository, and expects `already_applied` there, or the state of the [merge state line](#header).
+Deep lint evaluates the file at each entry's `merge_commit`, at the paths of the file's [`provenance.authored_against`](#provenance) contents in the same repository, and expects the entry's `merge_state`, or `already_applied` when it has none. Each entry is judged by its own state; in a `mixed` file, an entry with a `kind` is judged on that kind's ops.
+
+<a id="provenance"></a>
+### provenance
+
+The collection's own metadata about the file, last in the file. Galaxy reads the key but doesn't validate what is in it. It has one key, `authored_against`: a non-empty list of the contents the file was written for, each one the tool as it is in a content repository. In this collection every entry is a git commit:
+
+| Key | Rules |
+|---|---|
+| `repo` | the content repository, `owner/name` |
+| `commit` | the full sha, 40 lowercase hex digits |
+| `path` | the tool's path in the repository, relative to its root |
+| `kind` | `security`, `compat` or `python2to3`; only in a `mixed` file, which lint accepts once this collection takes mixed files. The content is then checked for that kind's ops only; without `kind`, for the whole file |
+
+The keys are written in that order. The shared format also has Tool Shed entries (`tool_shed`, a changeset of the key's own Tool Shed repository, and `path`); this collection's contents are git commits, so lint refuses them here.
+
+```yaml
+provenance:
+  authored_against:
+  - repo: galaxyproject/tools-iuc
+    commit: 9f0aeaf0d0b3d2d3ef48549db9a49e6a6fe4813f
+    path: tools/hicexplorer/hicMergeMatrixBins.xml
+```
+
+List each content the file was checked on; deep lint evaluates each one. Galaxy accepts `provenance` and the upstream keys `dropped`, `variant` and `merge_state` from the Galaxy change that adds them ([CONTRIBUTING.md](../CONTRIBUTING.md#galaxy-versions-that-read-these-files) names it); an older Galaxy refuses a file with them as having unknown keys.
 
 <a id="reproducibility"></a>
 ## Reproducibility
@@ -261,17 +284,21 @@ Two properties must hold wherever a file is `applied`; `checker.py check` and de
 
 - **collection.yml**: exactly the four keys, `format_version: 1`, a CalVer `version`, and a current `digest`.
 - **Paths**: every file under `patches/` is a `.yml` key as in [Keys and paths](#keys-and-paths), with a path-safe version.
-- **Fields**: the [top-level fields](#top-level-fields), their types and order, `kind: compat`, `reproducibility: identical`, a quoted `needed_from`, well-formed `galaxy_change` and `upstream` entries.
+- **Fields**: the [top-level fields](#top-level-fields), their types and order, `kind: compat`, `reproducibility: identical`, a quoted `needed_from`, well-formed `galaxy_change` and [`upstream`](#upstream) entries, and a [`provenance`](#provenance) with full commit shas.
 - **Ops**: exactly one op type with exactly its fields, an exact positive `occurrences`, `old != new`, parsable selectors and fragments, no identity or requirement targets, a valid `position`.
-- **Header**: the [header rules](#header).
-- **Layout**: key order and the [multi-line value](#reading-multi-line-values) style.
+- **Comments**: no comment line, in the header or elsewhere, shaped like metadata ([Header](#header)).
+- **Layout**: key order (top-level, inside each `upstream` entry and inside `provenance`) and the [multi-line value](#reading-multi-line-values) style.
 
-`make lint-deep` adds deep lint: for each file it extracts every content its `authored against` lines name from a local git clone (`git archive`, nothing from the clone is run), expands it with Galaxy's macro expansion, and expects `applied`, an idempotent result, stable selectors, no op that reaches into requirements, and an unchanged parameter model. It then evaluates the file at each `upstream` merge commit and expects `already_applied`, or the merge state line's state. Clones are found as `--repo OWNER/NAME=PATH`, or by repository name under `$TOOL_PATCHES_CLONES` (default `.clones/`):
+`make lint-deep` adds deep lint: for each file it extracts every git content in `provenance.authored_against` from a local git clone (`git archive`, nothing from the clone is run), expands it with Galaxy's macro expansion, and expects `applied`, an idempotent result, stable selectors, no op that reaches into requirements, and an unchanged parameter model. It then evaluates the file at each `upstream` entry's merge commit and expects the entry's `merge_state`, or `already_applied`. Clones are found as `--repo OWNER/NAME=PATH`, or by repository name under `$TOOL_PATCHES_CLONES` (default `.clones/`):
 
 ```sh
 git clone --bare https://github.com/galaxyproject/tools-iuc.git .clones/tools-iuc
 git clone --bare https://github.com/bgruening/galaxytools.git .clones/galaxytools
 make lint-deep
 ```
+
+`tools/checker.py lint --deep --report PATH` also writes, as JSON, each file's problems and every evaluation: the content (with its commit resolved to the full sha), the state expected and found there, and the checks made on applied content. Two reports compare runs, for example before and after a change to the tooling.
+
+`make test` runs the tests of the lint rules in `tests/`; CI runs them with `make lint`.
 
 `tools/checker.py check PATCH TOOL.xml [--galaxy-series YY.N]` evaluates one file against one tool and prints the result as JSON; `apply … -o OUT` also writes the patched expanded XML. Without `--galaxy-series`, every op is evaluated.
