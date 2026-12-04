@@ -2,7 +2,7 @@
 
 This is the reference for `format_version: 1` as this collection uses it. `tools/checker.py lint` enforces it, with constants from `tools/spec.py`; the [Lint](#lint) section at the end lists the rules.
 
-The format is shared with Galaxy's tool patch support (`lib/galaxy/tool_util/patches`). It defines four file kinds, `security`, `compat`, `python2to3` and `mixed`, plus optional fields such as `advisory`. This collection currently holds `kind: compat` files only, so this page describes the compat subset, and lint accepts nothing else.
+The format is shared with Galaxy's tool patch support (`lib/galaxy/tool_util/patches`). It defines four file kinds, `compat`, `security`, `python2to3` and `mixed` ([Kinds](#kinds)), plus optional fields such as `advisory`. This collection holds `kind: compat` files today, and lint accepts nothing else; security and python2to3 patches are coming. The fields, ops and lint rules below are the compat subset. [Reproducibility](#reproducibility) spells out what each kind may change about a job, and what Galaxy does with that, for every kind.
 
 <a id="collection-layout"></a>
 ## Layout of the collection
@@ -21,6 +21,16 @@ Galaxy reads `collection.yml` and `patches/` only, once per process at startup.
 
 - `version` is a quoted CalVer date, `"YYYY.MM.DD"`. Set it to the current date in any commit that changes a file under `patches/`. Commits on the same day share one version. Changes to docs or tools alone don't bump it.
 - `digest` is a sha256 over every `patches/**/*.yml` file, walked in sorted order: for each file, the path relative to the repository root, a NUL byte, and the raw sha256 of the file's bytes. `make digest` prints the current value; lint reports `digest is stale` when the stored one differs. Galaxy computes its own digest and doesn't read this field: it is there so that a reviewer sees every change to `patches/` reflected in `collection.yml`.
+
+<a id="kinds"></a>
+## Kinds
+
+| Kind | Status | What it does | Reproducibility |
+|---|---|---|---|
+| `compat` | in this collection | keeps an older tool version working after a Galaxy release changed behaviour it relied on. Gated on that release series by `needed_from` | always `identical` |
+| `security` | forthcoming | backports a security fix, usually one upstream merged into a later version, to tool versions that are already installed, without changing their version strings. Where a version can't be patched, the file carries an `advisory` instead | any level: the fix may have to change what some jobs do |
+| `python2to3` | forthcoming | rewrites the Python 2 code in a tool's Cheetah templates (the command, or a named template configfile) as Python 3, so Galaxy doesn't have to convert it when it renders the template, and static review can read it. Only `replace_text` ops on those templates, and no `needed_from` or `galaxy_change` | always `identical`, proven for each template |
+| `mixed` | forthcoming | ops of two or more kinds in one file. Each kind is evaluated, applied and reported on its own, python2to3 first, then security, then compat, each on the result of the ones before; a `mismatch` of one kind doesn't block another | the file's level describes its security ops; its compat and python2to3 ops are `identical` |
 
 ## Keys and paths
 
@@ -73,7 +83,7 @@ Unknown keys are rejected. Files list the fields in this order (`spec.TOP_LEVEL_
 | `needed_from` | quoted `"YY.N"` | yes | see [needed_from](#needed_from) |
 | `galaxy_change` | list | yes | see [galaxy_change](#galaxy_change) |
 | `upstream` | list | no | see [upstream](#upstream); `[]` and omitting it mean the same |
-| `reproducibility` | `identical` | yes | compat ops never change job results |
+| `reproducibility` | `identical` | yes | compat ops never change job results; see [Reproducibility](#reproducibility) |
 | `reproducibility_doc` | string | yes | which jobs the patch affects and how; non-empty, not `TODO` |
 | `reproducibility_reason` | string | no | one sentence on why the outputs are unchanged; non-empty when present |
 | `param_model` | `unknown` | no | skips deep lint's parameter-model comparison; only for a tool whose parameter model can't be built |
@@ -115,6 +125,62 @@ upstream:
 ```
 
 Deep lint evaluates the file at each entry's `merge_commit`, at the paths of the file's `authored against` lines in the same repository, and expects `already_applied` there, or the state of the [merge state line](#header).
+
+<a id="reproducibility"></a>
+## Reproducibility
+
+A patch changes what a tool does at a version string that stays the same. So every file with ops says how far that reaches: a `reproducibility` level, and in `reproducibility_doc`, which jobs change and how. Galaxy reads both, shows them to admins, and applies a patch only when its level is within the site's cap. This section describes the rules as Galaxy's tool patch support implements them today, ahead of a release. Of them, this collection uses only `identical`.
+
+### What a level measures
+
+A level describes the jobs that **succeeded** before the patch and would run differently if run again with it. A job that failed before and succeeds now is not a reproducibility change. Neither is a job that was exploitable before and is safe now, as long as its ordinary outputs are the same.
+
+### Levels
+
+Levels are ordered, lowest first, and each one includes the ones before it.
+
+| Level | Previously successful jobs that now differ | Typical ops |
+|---|---|---|
+| `identical` | none | compat fixes, python2to3 conversions, help and tests |
+| `rejects_inputs` | some inputs that were accepted are now rejected when the job is submitted; the jobs that still run are unchanged | a new or tighter validator |
+| `unusual_inputs` | only jobs with unusual values, such as quotes, shell metacharacters or odd characters | sanitizers, quoting and escaping, cleaning names that only name the job's internal files |
+| `ordinary_inputs` | ordinary jobs too; Galaxy's default dataset names such as `data 1` count as ordinary | requirement changes, cleaning names that reach output content, a behaviour change the fix itself needs |
+
+### Compat and python2to3: always identical
+
+Compat and python2to3 patches must not change what any job does. Galaxy refuses a `compat` or `python2to3` file, or a `mixed` file without security ops, whose level isn't `identical`: it logs an error and skips the file, so the tool loads unpatched.
+
+- **Compat** ops restore the behaviour the tool had before a Galaxy change broke it, with byte-identical outputs. They can't touch requirements or the tool's identity ([What ops may not touch](#what-ops-may-not-touch)), and `reproducibility_doc` says which jobs they reach and why their outputs are the same.
+- **python2to3** ops are identical by proof, not by review. For each template they change, the collection's deep lint compiles the original as Galaxy's runtime conversion does (Cheetah's generated code through Galaxy's Python 2 to 3 fixers) and the converted template as Python 3 Cheetah does, and requires the two to be the same code, the template's literal text included. A converted template therefore renders the same bytes for any parameters, and the job runs the same command under the same requirements. A template the proof can't cover is left to Galaxy's runtime conversion.
+
+Because they are `identical`, the site caps below never block compat or python2to3 ops, alone or in a mixed file.
+
+### Security: the fix may change what jobs do
+
+A security fix sometimes has to change how the tool behaves to make it safe: refusing a value that could inject a command, quoting or sanitizing a value before it reaches the shell, cleaning file names, or, rarely, updating a requirement. Those changes are the point of the patch, and the level says how far they reach.
+
+- **The fix only.** Upstream PRs often bundle behaviour changes with a security fix, and upstream bumps the version for them. A patch carries only the fix; otherwise an old version string would behave like the new one. When one upstream edit is both the fix and a behaviour change, a security-only variant keeps the old behaviour where it can. So `ordinary_inputs` should mean that the fix *itself* changes ordinary jobs, which should be rare.
+- **A proposed level from the ops.** Galaxy proposes the lowest level the ops' targets allow, looking at the elements each op selects or inserts and ignoring the structural ones (`tool`, `inputs`, `section`, `conditional`, `when`, `repeat`):
+  - only validators inside a `<param>`: `rejects_inputs`;
+  - also sanitizers (`sanitizer`, `valid`, `mapping`, `add`, `remove`) or the text of the `command` or a `configfile`: `unusual_inputs`;
+  - requirements, or anything else: `ordinary_inputs`.
+
+  The proposal is never `identical`. A file may declare a higher level than the proposal. A lower one needs `reproducibility_reason`, one sentence saying why the lower level is right, and Galaxy refuses (skips) a file below its proposal without one.
+- **`changes_requirements: true`** marks a file whose ops change `<requirements>` (packages or containers). Galaxy checks it against the ops, which must touch requirements exactly when it is set. It is independent of the level.
+- **In a mixed file**, `reproducibility`, `reproducibility_doc` and `changes_requirements` describe the security ops. Compat ops in a mixed file can't touch requirements.
+
+### What Galaxy does with the level
+
+Two site options in `galaxy.yml` cap what Galaxy applies:
+
+| Option | Default | Effect |
+|---|---|---|
+| `tool_patch_reproducibility` | `ordinary_inputs` | the highest level that is applied. By default every patch applies; a site that needs strict reproducibility lowers it, to `identical` at the strictest |
+| `tool_patch_requirement_changes` | `true` | when `false`, patches with `changes_requirements: true` aren't applied; for sites that can't take container or conda changes |
+
+- **Never partly applied.** A security unit above the cap, or one that changes requirements where that is turned off, isn't applied at all: the tool loads without it, and Galaxy reports an advisory to admins instead (`reproducibility_above_cap` or `requirement_changes_disabled`), saying which setting would apply it. The file's other kinds still apply.
+- **Visible to admins.** For each patch, the tool API gives its state, its level, `reproducibility_doc` and `changes_requirements`, and the startup log reports its state and any advisory.
+- **The job cache.** Galaxy's job cache doesn't take patches into account. A job-cache hit for a patched tool reuses the earlier job's outputs, whether that job ran patched or unpatched: the cache returns the old outputs rather than running the tool again. A patch changes only the jobs that run.
 
 <a id="ops"></a>
 ## Ops

@@ -26,7 +26,7 @@ Each patch file has a `kind`, and Galaxy applies and reports each kind on its ow
 
 Galaxy matches each installed tool by its Tool Shed owner, repository, tool id and version, applies the patch right after macro expansion, and reports the patch state (`applied`, `already_applied`, `mismatch` or `skipped`) to admins in the tool API and the startup log. The patch's anchors decide whether it applies: a tool whose content already has the fix reads `already_applied`, and one whose content differs reads `mismatch` and loads unpatched.
 
-Two site options cap what Galaxy applies; neither affects the current compat patches:
+Two site options cap what Galaxy applies ([Reproducibility](docs/format.md#reproducibility) has the details); neither affects the current compat patches:
 
 - `tool_patch_reproducibility` (default `ordinary_inputs`): the highest reproducibility impact a patch may have. Every compat patch is `identical`, the lowest level, so any setting applies them.
 - `tool_patch_requirement_changes` (default `true`): whether patches may change a tool's requirements. No patch here touches requirements.
