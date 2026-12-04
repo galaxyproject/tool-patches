@@ -146,20 +146,46 @@ def key_for_path(path, collection_root):
     raise ValueError(f"path is not a key: {rel}")
 
 
+def _scalar_spans(node):
+    """((line, column), (line, column)) of every scalar in a composed document, keys included; a block scalar's span
+    starts after its header (| or > and indicators), where a comment may follow."""
+    if isinstance(node, yaml.MappingNode):
+        for k, v in node.value:
+            yield from _scalar_spans(k)
+            yield from _scalar_spans(v)
+    elif isinstance(node, yaml.SequenceNode):
+        for v in node.value:
+            yield from _scalar_spans(v)
+    elif isinstance(node, yaml.ScalarNode):
+        start, end = (node.start_mark.line, node.start_mark.column), (node.end_mark.line, node.end_mark.column)
+        if node.style in ("|", ">"):
+            start = (start[0] + 1, 0)  # the content starts on the next line; end is column 0 after its last line
+        yield start, end
+
+
 def comment_lines(text):
-    """(line number, line) for every comment line of a patch file's text: a line whose stripped text starts with #,
-    outside the lines of multi-line values (which are content, such as a Cheetah ## comment in a command)."""
-    inside = set()
+    """(line number, comment) for every comment of a patch file's text: the text from a # that starts a line or
+    follows white space, outside every scalar (so not a # inside a value, such as a Cheetah ## comment in a command or
+    an issue number in a quoted string)."""
+    lines = text.splitlines()
+    spans = {i: [] for i in range(len(lines))}
     try:
         node = yaml.compose(text, Loader=yaml.SafeLoader)
     except yaml.YAMLError:
         node = None
-    for _, n in patch_yaml.scalar_nodes(node) if node is not None else ():
-        end = n.end_mark.line if n.end_mark.column == 0 else n.end_mark.line + 1
-        inside.update(range(n.start_mark.line + 1, end))
-    return [
-        (i + 1, line) for i, line in enumerate(text.splitlines()) if i not in inside and line.strip().startswith("#")
-    ]
+    for (sl, sc), (el, ec) in _scalar_spans(node) if node is not None else ():
+        for i in range(sl, min(el, len(lines) - 1) + 1):
+            a = sc if i == sl else 0
+            b = ec if i == el else len(lines[i])
+            if a < b:
+                spans[i].append((a, b))
+    out = []
+    for i, line in enumerate(lines):
+        for m in re.finditer(r"(?:^|(?<=\s))#", line):
+            if not any(a <= m.start() < b for a, b in spans[i]):
+                out.append((i + 1, line[m.start() :]))
+                break
+    return out
 
 
 # ---- static lint ------------------------------------------------------------------------------
@@ -376,14 +402,14 @@ def lint_patch(data):
 
 
 def lint_comments(text):
-    """Comments, the header included, are prose no tool reads (docs/format.md#header); lint refuses comment lines
-    shaped like metadata, wherever they are in the file."""
+    """Comments, the header included, are prose no tool reads (docs/format.md#header); lint refuses comments shaped
+    like metadata, wherever they are in the file."""
     errs = []
-    for n, line in comment_lines(text):
-        norm = "# " + re.sub(r"\s+", " ", line.strip().lstrip("#").strip()).lower() + " "
-        for fragment, field in spec.REFUSED_COMMENTS:
-            if fragment in norm:
-                where = f"line {n} {line.strip()!r}: {fragment.strip()!r} isn't written in a comment"
+    for n, comment in comment_lines(text):
+        norm = re.sub(r"\s+", " ", comment.strip()).lower()
+        for label, pattern, field in spec.REFUSED_COMMENTS:
+            if re.search(pattern, norm):
+                where = f"line {n} {comment.strip()!r}: {label!r} isn't written in a comment"
                 errs.append(
                     f"{where}; use {field}" if field else f"{where} (a shape refused in Galaxy's patch collections)"
                 )

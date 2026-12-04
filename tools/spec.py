@@ -76,16 +76,17 @@ AUTHORED_ORDER = ("repo", "commit", "tool_shed", "path", "kind")
 AUTHORED_KINDS = UNIT_ORDER
 FULL_SHA = r"[0-9a-f]{40}"
 
-# Comments, the header included, are prose that no tool reads. Lint refuses a comment line containing one of these
-# fragments (compared in lower case, with runs of white space as one space), which once carried metadata, and names
-# the field that holds it now; None marks a shape refused in every one of Galaxy's patch collections whose field
-# this collection doesn't have.
+# Comments, the header included, are prose that no tool reads. Lint refuses a comment, a whole line or the end of
+# one, that matches one of these patterns (on its text in lower case, with runs of white space as one space): shapes
+# that once carried metadata. Each names the field that holds it now; None marks a shape refused in every one of
+# Galaxy's patch collections whose field this collection doesn't have.
+_NOTE_START = r"(?:^#+|[;,(]) ?"  # a note opens the comment or follows a separator
 REFUSED_COMMENTS = (
-    ("authored against ", "provenance.authored_against"),
-    ("merge state:", "the upstream entry's merge_state"),
-    ("review finding (", None),
-    ("advisory (review finding", None),
-    ("# dropped:", "the upstream entry's dropped (with subset: true)"),
-    ("# variant:", "the upstream entry's variant (with subset: true)"),
-    ("_lost_and_found:", None),
+    ("authored against", r"authored against\b", "provenance.authored_against"),
+    ("merge state:", r"merge state ?:", "the upstream entry's merge_state"),
+    ("review finding (", r"review finding ?\(", None),
+    ("advisory (review finding", r"advisory ?\( ?review finding", None),
+    ("dropped:", _NOTE_START + r"dropped ?:", "the upstream entry's dropped (with subset: true)"),
+    ("variant:", _NOTE_START + r"variant ?:", "the upstream entry's variant (with subset: true)"),
+    ("_lost_and_found:", r"_lost_and_found ?:", None),
 )

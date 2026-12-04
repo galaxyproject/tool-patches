@@ -196,6 +196,12 @@ class CommentLintTest(unittest.TestCase):
             "#  Dropped: the tests": "dropped",
             "## variant: quotes instead": "use the upstream entry's variant",
             "# _lost_and_found: something": "refused in Galaxy's patch collections",
+            "# hand: a narrower fix; dropped: the tests": "use the upstream entry's dropped",
+            "# hand, variant: quotes instead": "use the upstream entry's variant",
+            "# a subset (dropped : the tests)": "dropped",
+            "# merge state : applied": "merge_state",
+            "# generated from example/tools#7; authored against": "use provenance.authored_against",
+            "# authored  against example/tools": "authored_against",
         }
         body = patch_yaml.dump(patch())
         for line, message in cases.items():
@@ -215,6 +221,38 @@ class CommentLintTest(unittest.TestCase):
         self.assertEqual(len(errs), 2, errs)
         self.assertIn("line 3 '# Merge state: mismatch'", errs[0])
         self.assertIn("'# variant: x'", errs[1])
+
+    def test_prose_mentions_are_free(self):
+        body = patch_yaml.dump(patch())
+        for line in ("# the patch has a variant of upstream's fix", "# it dropped nothing", "# authored againstx"):
+            self.assertEqual(checker.lint_comments(line + "\n" + body), [], line)
+
+    def test_comment_right_after_a_block_scalar(self):
+        op = {"replace_text": {"path": "command", "old": "ln -s\nx", "new": "cp\nx", "occurrences": 1}}
+        body = patch_yaml.dump(patch(ops=[op]))
+        self.assertIn("    new: |-\n      cp\n      x\n", body)
+        for gap in ("", "\n", "\n\n"):
+            text = body.replace(
+                "      x\n    occurrences", f"      x\n{gap}# merge state: mismatch\n    occurrences", 1
+            )
+            self.assertNotEqual(text, body)
+            errs = checker.lint_comments(text)
+            self.assertEqual(len(errs), 1, (gap, errs))
+            self.assertIn("merge_state", errs[0])
+        text = body.replace("    new: |-\n", "    new: |-  # dropped: the tests\n", 1)
+        self.assertEqual(checker.yaml.safe_load(text), checker.yaml.safe_load(body))
+        self.assertIn("dropped", checker.lint_comments(text)[0])
+
+    def test_trailing_comments(self):
+        body = patch_yaml.dump(patch(upstream=[upstream()]))
+        text = body.replace("  pr: 7\n", "  pr: 7  # merge state: applied\n", 1)
+        errs = checker.lint_comments(text)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("'# merge state: applied'", errs[0])
+        # a # inside a value is not a comment
+        quoted = patch_yaml.dump(patch(reproducibility_doc="Galaxy #25005, merge state: applied #1"))
+        self.assertIn("#25005", quoted)
+        self.assertEqual(checker.lint_comments(quoted), [])
 
     def test_multi_line_values_are_content(self):
         op = {"replace_text": {"path": "command", "old": "ln -s\n## merge state: x\n", "new": "cp\n", "occurrences": 1}}
