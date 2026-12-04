@@ -35,12 +35,6 @@ import spec  # noqa: E402
 from galaxy.tool_util.parser.factory import get_tool_source  # noqa: E402
 
 _VERSION_SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~-]*$")
-_FIRST_LINE = re.compile(
-    r"^# compat for Galaxy (?:PR #(?P<pr>\d+)|commit (?P<commit>[0-9a-f]{7,40})) .*needed from the "
-    r"(?P<series>\d{2}\.\d+) series"
-)
-AUTHORED = re.compile(r"authored against (?P<repo>\S+) (?P<commit>[0-9a-f]{7,40}) \((?P<path>[^)\s]+)\)")
-MERGE_STATE = re.compile(r"^# merge state: (\S+)\s*$", re.M)
 
 
 # ---- tools ------------------------------------------------------------------------------------
@@ -79,10 +73,30 @@ def param_model_change(before, after, tool_path=None):
         return "unknown"
 
 
-def evaluate_file(data, root, tool_path=None, galaxy_series=None, with_model=True):
+def unit_ops(data, kind):
+    """The ops of one kind's unit (an op's kind defaults to the file's)."""
+    return [op for op in data["ops"] if isinstance(op, dict) and op.get("kind", data.get("kind")) == kind]
+
+
+def unit_root(data, root, kind, galaxy_series=None):
+    """The tree a mixed file's unit of kind is evaluated on: root with the units before it applied, where they apply."""
+    for before in spec.UNIT_ORDER[: spec.UNIT_ORDER.index(kind)]:
+        ops = unit_ops(data, before)
+        if ops:
+            _, _, patched = engine.apply(root, ops, data.get("needed_from"), galaxy_series)
+            root = root if patched is None else patched
+    return root
+
+
+def evaluate_file(data, root, tool_path=None, galaxy_series=None, with_model=True, kind=None):
     """Evaluate a patch file on an expanded tool root: state, per-op states, and on applied content whether apply is
-    idempotent, the selectors match the same node counts afterwards and the parameter model is unchanged."""
+    idempotent, the selectors match the same node counts afterwards and the parameter model is unchanged. With kind,
+    a mixed file is evaluated for that kind's unit only (on the result of the units before it); other files whole."""
     ops = data["ops"]
+    if kind is not None and data.get("kind") == spec.MIXED:
+        root, ops = unit_root(data, root, kind, galaxy_series), unit_ops(data, kind)
+        if not ops:
+            raise ValueError(f"the file has no {kind} ops")
     state, states, patched = engine.apply(root, ops, data.get("needed_from"), galaxy_series)
     res = {"state": state, "op_states": states}
     res["touches_requirements"] = any(
@@ -132,13 +146,20 @@ def key_for_path(path, collection_root):
     raise ValueError(f"path is not a key: {rel}")
 
 
-def header(text):
-    lines = []
-    for line in text.splitlines():
-        if not line.startswith("#"):
-            break
-        lines.append(line)
-    return lines
+def comment_lines(text):
+    """(line number, line) for every comment line of a patch file's text: a line whose stripped text starts with #,
+    outside the lines of multi-line values (which are content, such as a Cheetah ## comment in a command)."""
+    inside = set()
+    try:
+        node = yaml.compose(text, Loader=yaml.SafeLoader)
+    except yaml.YAMLError:
+        node = None
+    for _, n in patch_yaml.scalar_nodes(node) if node is not None else ():
+        end = n.end_mark.line if n.end_mark.column == 0 else n.end_mark.line + 1
+        inside.update(range(n.start_mark.line + 1, end))
+    return [
+        (i + 1, line) for i, line in enumerate(text.splitlines()) if i not in inside and line.strip().startswith("#")
+    ]
 
 
 # ---- static lint ------------------------------------------------------------------------------
@@ -183,7 +204,9 @@ def _lint_upstream(ups):
             not isinstance(u, dict)
             or not spec.UPSTREAM_KEYS <= set(u) <= spec.UPSTREAM_KEYS | spec.UPSTREAM_OPTIONAL_KEYS
         ):
-            errs.append(f"upstream {j}: needs exactly {sorted(spec.UPSTREAM_KEYS)}")
+            errs.append(
+                f"upstream {j}: needs {sorted(spec.UPSTREAM_KEYS)}, and optionally {sorted(spec.UPSTREAM_OPTIONAL_KEYS)}"
+            )
             continue
         if not isinstance(u["repo"], str) or not re.fullmatch(spec.REPO_NAME, u["repo"]):
             errs.append(f"upstream {j}: repo must be owner/name")
@@ -193,6 +216,73 @@ def _lint_upstream(ups):
             errs.append(f"upstream {j}: merge_commit must be 40 lowercase hex digits")
         if "kind" in u and u["kind"] != spec.COMPAT:
             errs.append(f"upstream {j}: kind must be compat in this collection")
+        if "subset" in u and u["subset"] is not True:
+            errs.append(f"upstream {j}: subset is written only as subset: true")
+        notes = [k for k in ("dropped", "variant") if k in u]
+        for k in notes:
+            if not isinstance(u[k], str) or not u[k].strip():
+                errs.append(f"upstream {j}: {k} must be a non-empty string")
+        if u.get("subset") is True and not notes:
+            errs.append(f"upstream {j}: subset: true needs dropped (what the patch leaves out, and why) or variant")
+        if notes and "subset" not in u:
+            errs.append(f"upstream {j}: {' and '.join(notes)} only go with subset: true")
+        if "merge_state" in u and u["merge_state"] not in spec.MERGE_STATES:
+            errs.append(f"upstream {j}: merge_state must be one of {spec.MERGE_STATES} (absent means already_applied)")
+    return errs
+
+
+def _lint_path(where, path):
+    if not isinstance(path, str) or not path.strip():
+        return [f"{where}: path must be a non-empty string"]
+    if path.startswith("/") or ".." in path.split("/"):
+        return [f"{where}: path must be relative to the repository root, without '..'"]
+    return []
+
+
+def _lint_provenance(prov, data):
+    """The provenance mapping (docs/format.md#provenance)."""
+    if not isinstance(prov, dict):
+        return ["provenance must be a mapping"]
+    errs = [f"provenance: unknown key {k}" for k in prov if k not in spec.PROVENANCE_ORDER]
+    authored = prov.get("authored_against")
+    if not isinstance(authored, list) or not authored:
+        return errs + ["provenance.authored_against must be a non-empty list"]
+    seen = set()
+    for j, a in enumerate(authored):
+        where = f"provenance.authored_against {j}"
+        if not isinstance(a, dict):
+            errs.append(f"{where}: must be a mapping")
+            continue
+        keys = set(a) - {"kind"}
+        if keys == spec.AUTHORED_GIT_KEYS:
+            if not isinstance(a["repo"], str) or not re.fullmatch(spec.REPO_NAME, a["repo"]):
+                errs.append(f"{where}: repo must be owner/name")
+            if not isinstance(a["commit"], str) or not re.fullmatch(spec.FULL_SHA, a["commit"]):
+                errs.append(f"{where}: commit must be the full sha, 40 lowercase hex digits")
+        elif keys == spec.AUTHORED_SHED_KEYS:
+            errs.append(
+                f"{where}: a Tool Shed content isn't used in this collection, whose contents are git commits of content"
+                " repositories (repo, commit, path)"
+            )
+            continue
+        else:
+            errs.append(
+                f"{where}: needs {sorted(spec.AUTHORED_GIT_KEYS)} (a git commit) or {sorted(spec.AUTHORED_SHED_KEYS)}"
+                " (a Tool Shed changeset), and optionally kind"
+            )
+            continue
+        errs += _lint_path(where, a["path"])
+        if "kind" in a:
+            if a["kind"] not in spec.AUTHORED_KINDS:
+                errs.append(f"{where}: kind must be one of {spec.AUTHORED_KINDS}")
+            elif data.get("kind") != spec.MIXED:
+                errs.append(f"{where}: kind is only for a mixed file; here the content is checked for the whole file")
+            elif isinstance(data.get("ops"), list) and not unit_ops(data, a["kind"]):
+                errs.append(f"{where}: the file has no {a['kind']} ops")
+        ident = tuple(sorted((k, str(v)) for k, v in a.items()))
+        if ident in seen:
+            errs.append(f"{where}: listed twice")
+        seen.add(ident)
     return errs
 
 
@@ -280,43 +370,24 @@ def lint_patch(data):
     elif isinstance(ops, list):
         for i, op in enumerate(ops):
             errs += _lint_op(i, op)
+    if "provenance" in data:
+        errs += _lint_provenance(data["provenance"], data)
     return errs
 
 
-def lint_header(lines, data):
-    """The header rules (docs/format.md#header)."""
-    if not lines:
-        return ["the file needs a header (docs/format.md#header)"]
+def lint_comments(text):
+    """Comments, the header included, are prose no tool reads (docs/format.md#header); lint refuses comment lines
+    shaped like metadata, wherever they are in the file."""
     errs = []
-    m = _FIRST_LINE.match(lines[0])
-    if not m:
-        errs.append(
-            "the first line must be '# compat for Galaxy PR #<n> (...)' or '# compat for Galaxy commit <sha> (...)', ending 'needed from the <YY.N> series'"
-        )
-    elif isinstance(data, dict):
-        changes = data.get("galaxy_change") if isinstance(data.get("galaxy_change"), list) else []
-        named = {("pr", str(g.get("pr"))) for g in changes if isinstance(g, dict) and "pr" in g}
-        named |= {("commit", str(g.get("commit"))) for g in changes if isinstance(g, dict) and "commit" in g}
-        ref = ("pr", m["pr"]) if m["pr"] else ("commit", m["commit"])
-        if ref[0] == "pr" and ref not in named:
-            errs.append(f"the first line names Galaxy PR #{m['pr']}, which galaxy_change doesn't list")
-        if ref[0] == "commit" and not any(k == "commit" and v.startswith(ref[1]) for k, v in named):
-            errs.append(f"the first line names Galaxy commit {m['commit']}, which galaxy_change doesn't list")
-        if m["series"] != data.get("needed_from"):
-            errs.append(f"the first line says {m['series']}, but needed_from is {data.get('needed_from')!r}")
-    text = "\n".join(lines)
-    if not AUTHORED.search(text):
-        errs.append("the header needs an 'authored against <repo> <commit> (<path>)' line")
-    for bad in re.findall(r"authored against .*", text):
-        if not AUTHORED.search(bad):
-            errs.append(f"malformed authored-against line: {bad!r}")
-    states = MERGE_STATE.findall(text)
-    if len(states) > 1:
-        errs.append("at most one merge state line")
-    if states and states[0] not in (engine.APPLIED, engine.MISMATCH):
-        errs.append("the merge state must be applied or mismatch")
-    if states and isinstance(data, dict) and not data.get("upstream"):
-        errs.append("a merge state line is only for a file with upstream entries")
+    for n, line in comment_lines(text):
+        norm = "# " + re.sub(r"\s+", " ", line.strip().lstrip("#").strip()).lower() + " "
+        for fragment, field in spec.REFUSED_COMMENTS:
+            if fragment in norm:
+                where = f"line {n} {line.strip()!r}: {fragment.strip()!r} isn't written in a comment"
+                errs.append(
+                    f"{where}; use {field}" if field else f"{where} (a shape refused in Galaxy's patch collections)"
+                )
+                break
     return errs
 
 
@@ -396,44 +467,51 @@ class Contents:
         raise LookupError(f"{path} at {commit} did not expand")
 
 
-def deep_lint(data, lines, contents, record=None):
-    """Evaluate a file on each content it was authored against (applied, idempotent, stable selectors, the same
-    parameter model) and on each upstream merge (the merge state line's state, default already_applied). When record is
-    a list, each evaluation is appended to it (see lint --report)."""
+def _check_applied(where, r):
+    """The problem with a content the file was authored against, or None."""
+    if r["state"] != engine.APPLIED:
+        return f"{where}: {r['state']}, expected applied"
+    if r["touches_requirements"]:
+        return f"{where}: an op reaches into requirements"
+    if not r["idempotent"]:
+        return f"{where}: apply is not idempotent"
+    if r["unstable_selectors"]:
+        return f"{where}: op(s) {r['unstable_selectors']} match a different node count after patching"
+    if r.get("param_model", "same") != "same":
+        return f"{where}: parameter model {r['param_model']} after patching"
+    return None
+
+
+def deep_lint(data, contents, record=None):
+    """Evaluate a file on each content in provenance.authored_against (applied, idempotent, stable selectors, the same
+    parameter model; for that kind's unit when the entry has a kind) and at each upstream entry's merge (its
+    merge_state, default already_applied; for the entry's kind's unit in a mixed file). When record is a list, each
+    evaluation is appended to it (see lint --report)."""
     errs = []
-    text = "\n".join(lines)
-    states = MERGE_STATE.findall(text)
-    want_merge = states[0] if states else engine.ALREADY_APPLIED
     paths = []
-    for m in AUTHORED.finditer(text):
-        repo = spec.SHORT_REPOS.get(m["repo"], m["repo"])
-        if "/" not in repo:
-            errs.append(f"authored against {m['repo']}: write the repository as owner/name")
-            continue
-        where = f"{m['repo']} {m['commit'][:11]} ({m['path']})"
-        paths.append((repo, m["path"]))
+    for a in data["provenance"]["authored_against"]:
+        kind = a.get("kind")
+        where = f"{a['repo']} {a['commit'][:11]} ({a['path']})" + (f" [{kind}]" if kind else "")
+        paths.append((a["repo"], a["path"]))
         try:
-            root, tool = contents.expand(repo, m["commit"], m["path"])
+            root, tool = contents.expand(a["repo"], a["commit"], a["path"])
         except (LookupError, OSError, etree.XMLSyntaxError) as e:
             errs.append(f"{where}: content not found: {e}")
             continue
-        r = evaluate_file(data, root, tool, with_model=data.get("param_model") != "unknown")
+        r = evaluate_file(data, root, tool, with_model=data.get("param_model") != "unknown", kind=kind)
         if record is not None:
-            record.append(_evaluation("authored_against", contents, repo, m["commit"], m["path"], engine.APPLIED, r))
-        if r["state"] != engine.APPLIED:
-            errs.append(f"{where}: {r['state']}, expected applied")
-        elif r["touches_requirements"]:
-            errs.append(f"{where}: an op reaches into requirements")
-        elif not r["idempotent"]:
-            errs.append(f"{where}: apply is not idempotent")
-        elif r["unstable_selectors"]:
-            errs.append(f"{where}: op(s) {r['unstable_selectors']} match a different node count after patching")
-        elif r.get("param_model", "same") != "same":
-            errs.append(f"{where}: parameter model {r['param_model']} after patching")
+            record.append(
+                _evaluation("authored_against", contents, a["repo"], a["commit"], a["path"], engine.APPLIED, r, kind)
+            )
+        problem = _check_applied(where, r)
+        if problem:
+            errs.append(problem)
     for u in data.get("upstream") or []:
+        want = u.get("merge_state", engine.ALREADY_APPLIED)
+        kind = u.get("kind") if data.get("kind") == spec.MIXED else None
         merge_paths = sorted({path for repo, path in paths if repo == u["repo"]})
         if not merge_paths:
-            errs.append(f"{u['repo']}#{u['pr']}: no authored-against content in {u['repo']} to find the tool at")
+            errs.append(f"{u['repo']}#{u['pr']}: no authored_against content in {u['repo']} to find the tool at")
         for path in merge_paths:
             where = f"{u['repo']}#{u['pr']} merge {u['merge_commit'][:11]} ({path})"
             try:
@@ -441,17 +519,16 @@ def deep_lint(data, lines, contents, record=None):
             except (LookupError, OSError, etree.XMLSyntaxError) as e:
                 errs.append(f"{where}: content not found: {e}")
                 continue
-            r = evaluate_file(data, root, tool, with_model=False)
-            state = r["state"]
+            r = evaluate_file(data, root, tool, with_model=False, kind=kind)
             if record is not None:
                 upstream = f"{u['repo']}#{u['pr']}"
-                record.append(_evaluation(upstream, contents, u["repo"], u["merge_commit"], path, want_merge, r))
-            if state != want_merge:
-                errs.append(f"{where}: {state}, expected {want_merge}")
+                record.append(_evaluation(upstream, contents, u["repo"], u["merge_commit"], path, want, r, kind))
+            if r["state"] != want:
+                errs.append(f"{where}: {r['state']}, expected {want}")
     return errs
 
 
-def _evaluation(role, contents, repo, commit, path, expected, r):
+def _evaluation(role, contents, repo, commit, path, expected, r, kind=None):
     """One deep-lint evaluation as lint --report records it: which content, the state expected and found there, and the
     checks made on applied content."""
     out = {
@@ -462,6 +539,8 @@ def _evaluation(role, contents, repo, commit, path, expected, r):
         "expected": expected,
         "found": r["state"],
     }
+    if kind is not None:
+        out["kind"] = kind
     for k in ("idempotent", "unstable_selectors", "param_model", "touches_requirements"):
         if k in r and (k != "touches_requirements" or r["state"] == engine.APPLIED):
             out[k] = r[k]
@@ -484,12 +563,11 @@ def lint_collection(collection_root, contents=None, report=None):
             with open(p, encoding="utf-8") as f:
                 text = f.read()
             data = yaml.safe_load(text)
-            lines = header(text)
-            errs = lint_key(key) + lint_patch(data) + lint_header(lines, data) + patch_yaml.layout_problems(text)
+            errs = lint_key(key) + lint_patch(data) + lint_comments(text) + patch_yaml.layout_problems(text)
             if contents is not None and not errs:
                 record = [] if report is not None else None
                 try:
-                    errs = deep_lint(data, lines, contents, record)
+                    errs = deep_lint(data, contents, record)
                 finally:
                     contents.release()
                 if report is not None:
@@ -569,7 +647,11 @@ def main(argv=None):
             raise SystemExit("--report needs --deep")
         contents = Contents(_repos(args.repo), args.clones) if args.deep else None
         report = {} if args.report else None
-        n, problems = lint_collection(args.collection, contents, report)
+        try:
+            n, problems = lint_collection(args.collection, contents, report)
+        finally:
+            if contents is not None:
+                contents.tmp.cleanup()
         if report is not None:
             with open(args.report, "w", encoding="utf-8") as f:
                 json.dump({"files": report}, f, indent=1, sort_keys=True)

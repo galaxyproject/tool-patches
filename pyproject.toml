@@ -37,4 +37,4 @@ python_version = "3.12"
 ignore_missing_imports = true
 mypy_path = "tools"
 explicit_package_bases = true
-files = ["tools"]
+files = ["tools", "tests"]

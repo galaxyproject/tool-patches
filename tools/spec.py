@@ -5,6 +5,9 @@ FORMAT_VERSION = 1
 # Lint accepts compat files only for now; docs/format.md names the format's other kinds.
 COMPAT = "compat"
 COLLECTION_KINDS = (COMPAT,)
+MIXED = "mixed"
+# The kinds of ops, in the order a mixed file's units apply, each on the result of the ones before.
+UNIT_ORDER = ("python2to3", "security", COMPAT)
 
 LEVELS = ("identical", "rejects_inputs", "unusual_inputs", "ordinary_inputs")
 
@@ -28,7 +31,12 @@ GALAXY_CHANGE_REFS = ("pr", "commit")  # each galaxy_change entry has repo and e
 REPO_NAME = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 GIT_SHA = r"[0-9a-f]{7,40}"
 UPSTREAM_KEYS = {"repo", "pr", "merge_commit"}
-UPSTREAM_OPTIONAL_KEYS = {"kind"}
+# The keys of an upstream entry, in the order files list them. subset: true marks a patch that takes only part of the
+# PR; dropped and variant (at least one with subset) say what it leaves out and how its fix differs from upstream's.
+# merge_state is the state the entry's merge reads when it isn't already_applied.
+UPSTREAM_ORDER = ("kind", "repo", "pr", "merge_commit", "subset", "dropped", "variant", "merge_state")
+UPSTREAM_OPTIONAL_KEYS = set(UPSTREAM_ORDER) - UPSTREAM_KEYS
+MERGE_STATES = ("applied", "mismatch")  # an absent merge_state means already_applied
 
 # Top-level keys this collection accepts, in the order files list them (docs/format.md#top-level-fields).
 # tools/patch_yaml.py writes them in this order and lint reports a file that differs.
@@ -43,6 +51,7 @@ TOP_LEVEL_ORDER = (
     "reproducibility_reason",
     "param_model",
     "ops",
+    "provenance",
 )
 REQUIRED_KEYS = (
     "format_version",
@@ -52,12 +61,31 @@ REQUIRED_KEYS = (
     "reproducibility",
     "reproducibility_doc",
     "ops",
+    "provenance",
 )
 COLLECTION_KEYS = {"name", "version", "format_version", "digest"}
 
-# Content repositories named by short name in `authored against` header lines; any other is written owner/name.
-SHORT_REPOS = {
-    "tools-iuc": "galaxyproject/tools-iuc",
-    "galaxytools": "bgruening/galaxytools",
-    "tools-galaxyp": "galaxyproteomics/tools-galaxyp",
-}
+# provenance: the collection's own metadata about a file (Galaxy doesn't validate it). authored_against lists the
+# contents the file was written for: in this collection, a git commit of a content repository with the tool's path
+# (the format's Tool Shed entries, a changeset of the key's own repository, are refused here); kind (mixed files only)
+# limits the content's checks to that kind's unit.
+PROVENANCE_ORDER = ("authored_against",)
+AUTHORED_GIT_KEYS = {"repo", "commit", "path"}
+AUTHORED_SHED_KEYS = {"tool_shed", "path"}
+AUTHORED_ORDER = ("repo", "commit", "tool_shed", "path", "kind")
+AUTHORED_KINDS = UNIT_ORDER
+FULL_SHA = r"[0-9a-f]{40}"
+
+# Comments, the header included, are prose that no tool reads. Lint refuses a comment line containing one of these
+# fragments (compared in lower case, with runs of white space as one space), which once carried metadata, and names
+# the field that holds it now; None marks a shape refused in every one of Galaxy's patch collections whose field
+# this collection doesn't have.
+REFUSED_COMMENTS = (
+    ("authored against ", "provenance.authored_against"),
+    ("merge state:", "the upstream entry's merge_state"),
+    ("review finding (", None),
+    ("advisory (review finding", None),
+    ("# dropped:", "the upstream entry's dropped (with subset: true)"),
+    ("# variant:", "the upstream entry's variant (with subset: true)"),
+    ("_lost_and_found:", None),
+)

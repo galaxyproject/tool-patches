@@ -1,5 +1,4 @@
 # compat for Galaxy PR #25005 (from_work_dir outputs must stay inside the job directory), needed from the 26.1 series
-# authored against tools-iuc d365473052e (tools/crispr_studio/crispr_studio.xml)
 format_version: 1
 kind: compat
 needed_from: '26.1'
@@ -21,3 +20,8 @@ ops:
     old: ln -s '${rerun.prev_svg}' infile.fasta_fasta36.spacermatch.mcl.svg
     new: cp '${rerun.prev_svg}' infile.fasta_fasta36.spacermatch.mcl.svg
     occurrences: 1
+provenance:
+  authored_against:
+  - repo: galaxyproject/tools-iuc
+    commit: d365473052e129a71b493465a51aa5edbb1e2c72
+    path: tools/crispr_studio/crispr_studio.xml

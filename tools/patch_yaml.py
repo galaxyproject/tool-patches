@@ -1,6 +1,8 @@
 """How patch files are written as YAML, and the layout lint checks (docs/format.md#reading-multi-line-values).
 
-- Top-level keys follow spec.TOP_LEVEL_ORDER; keys it doesn't name come after, in their order.
+- Top-level keys follow spec.TOP_LEVEL_ORDER; keys it doesn't name come after, in their order. The keys of each
+  upstream entry follow spec.UPSTREAM_ORDER, provenance's spec.PROVENANCE_ORDER, and each authored_against entry's
+  spec.AUTHORED_ORDER, likewise.
 - A multi-line string is a literal block (`|`, `|-`, `|+`, with an indentation indicator such as `|2-` when the value
   starts with a space or a line break) whenever a block holds it exactly.
 - A multi-line string a block can't hold (a line with trailing spaces or tabs, a tab, a carriage return, another
@@ -85,12 +87,30 @@ def _str_rep(dumper, s):
 _Dumper.add_representer(str, _str_rep)
 
 
+def _in_order(d, order):
+    """Mapping d with the keys in order first, then any others in their order; anything else unchanged."""
+    if not isinstance(d, dict):
+        return d
+    return {k: d[k] for k in [k for k in order if k in d] + [k for k in d if k not in order]}
+
+
+def _each_in_order(items, order):
+    return [_in_order(x, order) for x in items] if isinstance(items, list) else items
+
+
 def ordered(data):
-    """data with its top-level keys in spec.TOP_LEVEL_ORDER, then any others in their order."""
+    """data with its keys in the orders of spec: top-level keys, upstream entries, provenance and its entries."""
+    data = _in_order(data, spec.TOP_LEVEL_ORDER)
     if not isinstance(data, dict):
         return data
-    known = [k for k in spec.TOP_LEVEL_ORDER if k in data]
-    return {k: data[k] for k in known + [k for k in data if k not in spec.TOP_LEVEL_ORDER]}
+    if "upstream" in data:
+        data["upstream"] = _each_in_order(data["upstream"], spec.UPSTREAM_ORDER)
+    if "provenance" in data:
+        prov = _in_order(data["provenance"], spec.PROVENANCE_ORDER)
+        if isinstance(prov, dict) and "authored_against" in prov:
+            prov["authored_against"] = _each_in_order(prov["authored_against"], spec.AUTHORED_ORDER)
+        data["provenance"] = prov
+    return data
 
 
 def dump(data):
@@ -101,15 +121,23 @@ def dump(data):
     return out
 
 
-def _scalars(node, path=()):
+def scalar_nodes(node, path=()):
     if isinstance(node, yaml.MappingNode):
         for k, v in node.value:
-            yield from _scalars(v, (*path, k.value))
+            yield from scalar_nodes(v, (*path, k.value))
     elif isinstance(node, yaml.SequenceNode):
         for i, v in enumerate(node.value):
-            yield from _scalars(v, (*path, str(i)))
+            yield from scalar_nodes(v, (*path, str(i)))
     elif isinstance(node, yaml.ScalarNode):
         yield path, node
+
+
+def _order_problems(node, order, what):
+    if not isinstance(node, yaml.MappingNode):
+        return []
+    keys = [k.value for k, _ in node.value]
+    want = list(_in_order(dict.fromkeys(keys), order))
+    return [] if keys == want else [f"{what} must be in the order {want}"]
 
 
 def layout_problems(text):
@@ -117,11 +145,18 @@ def layout_problems(text):
     node = yaml.compose(text, Loader=yaml.SafeLoader)
     if not isinstance(node, yaml.MappingNode):
         return []
-    errs = []
-    keys = [k.value for k, _ in node.value]
-    if keys != list(ordered(dict.fromkeys(keys))):
-        errs.append(f"top-level keys must be in the order {list(ordered(dict.fromkeys(keys)))}")
-    for path, n in _scalars(node):
+    errs = _order_problems(node, spec.TOP_LEVEL_ORDER, "top-level keys")
+    for k, v in node.value:
+        if k.value == "upstream" and isinstance(v, yaml.SequenceNode):
+            for j, entry in enumerate(v.value):
+                errs += _order_problems(entry, spec.UPSTREAM_ORDER, f"upstream {j}: keys")
+        if k.value == "provenance" and isinstance(v, yaml.MappingNode):
+            errs += _order_problems(v, spec.PROVENANCE_ORDER, "provenance: keys")
+            for pk, pv in v.value:
+                if pk.value == "authored_against" and isinstance(pv, yaml.SequenceNode):
+                    for j, entry in enumerate(pv.value):
+                        errs += _order_problems(entry, spec.AUTHORED_ORDER, f"provenance.authored_against {j}: keys")
+    for path, n in scalar_nodes(node):
         if n.tag != STR_TAG or "\n" not in n.value:
             continue
         where = ".".join(path)

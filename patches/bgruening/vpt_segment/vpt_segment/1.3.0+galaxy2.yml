@@ -1,5 +1,4 @@
 # compat for Galaxy commit 64360a61721 (PR #23404: discovered outputs must stay inside their discovery directory), needed from the 26.1 series
-# authored against galaxytools 16e04b2423d (tools/vpt/vpt_segment.xml)
 format_version: 1
 kind: compat
 needed_from: '26.1'
@@ -16,3 +15,8 @@ ops:
     old: ln -s '$vpt_config_file' 'input/vpt_config_file.json'
     new: cp '$vpt_config_file' 'input/vpt_config_file.json'
     occurrences: 1
+provenance:
+  authored_against:
+  - repo: bgruening/galaxytools
+    commit: 16e04b2423dc0380a47243fb15bfd120dd95dedc
+    path: tools/vpt/vpt_segment.xml

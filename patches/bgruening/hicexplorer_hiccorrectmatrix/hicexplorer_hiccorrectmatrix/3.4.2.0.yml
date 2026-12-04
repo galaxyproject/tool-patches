@@ -1,5 +1,4 @@
 # compat for Galaxy PR #25005 (from_work_dir outputs must stay inside the job directory), needed from the 26.1 series
-# authored against tools-iuc 38accbb2df5 (tools/hicexplorer/hicCorrectMatrix.xml)
 format_version: 1
 kind: compat
 needed_from: '26.1'
@@ -19,3 +18,8 @@ ops:
     old: ln -s '$matrix_h5_cooler' 'matrix.$matrix_h5_cooler.ext'
     new: cp '$matrix_h5_cooler' 'matrix.$matrix_h5_cooler.ext'
     occurrences: 1
+provenance:
+  authored_against:
+  - repo: galaxyproject/tools-iuc
+    commit: 38accbb2df53ff03e810a3b92f4723fa29636950
+    path: tools/hicexplorer/hicCorrectMatrix.xml

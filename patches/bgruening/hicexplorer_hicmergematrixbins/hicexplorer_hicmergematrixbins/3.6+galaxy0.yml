@@ -1,6 +1,4 @@
 # compat for Galaxy PR #25005 (from_work_dir outputs must stay inside the job directory), needed from the 26.1 series
-# authored against tools-iuc 31c31d8e106 (tools/hicexplorer/hicMergeMatrixBins.xml)
-# merge state: applied
 format_version: 1
 kind: compat
 needed_from: '26.1'
@@ -11,6 +9,7 @@ upstream:
 - repo: galaxyproject/tools-iuc
   pr: 6112
   merge_commit: 8586409c5f329eaf75902eedc3d29a6e82560788
+  merge_state: applied
 reproducibility: identical
 reproducibility_doc: 'The input matrix was linked as matrix.<ext> and hicMergeMatrixBins wrote its result to that same name, into the input dataset when the writer opens the existing file; the link was then moved to ''matrix'', the from_work_dir source, and Galaxy with #25005 refuses the copy and fails the job. tools-iuc#6112 fixed this upstream by writing to out_matrix.<ext>; the patch instead copies the input (the tools-iuc#4670 approach), which leaves the command otherwise unchanged: the output bytes are the same and the input is no longer modified. Costs one copy of the input matrix in the job directory.'
 reproducibility_reason: the link is replaced by a copy of the same bytes; the tool writes the same output into the copy, so the output is identical and the input is no longer modified
@@ -20,3 +19,8 @@ ops:
     old: ln -s '$matrix_h5_cooler' 'matrix.$matrix_h5_cooler.ext'
     new: cp '$matrix_h5_cooler' 'matrix.$matrix_h5_cooler.ext'
     occurrences: 1
+provenance:
+  authored_against:
+  - repo: galaxyproject/tools-iuc
+    commit: 31c31d8e1061e557938e66beeee3362ad753ba38
+    path: tools/hicexplorer/hicMergeMatrixBins.xml

@@ -1,5 +1,4 @@
 # compat for Galaxy PR #25005 (from_work_dir outputs must stay inside the job directory), needed from the 26.1 series
-# authored against tools-iuc 1817a2fd2bf (tools/sourmash/sourmash_index.xml)
 format_version: 1
 kind: compat
 needed_from: '26.1'
@@ -16,3 +15,8 @@ ops:
     old: ln -sf '$mode_cond.old_db' indexed.sbt.zip
     new: cp '$mode_cond.old_db' indexed.sbt.zip
     occurrences: 1
+provenance:
+  authored_against:
+  - repo: galaxyproject/tools-iuc
+    commit: 1817a2fd2bfea7e5733f7be66cbc5fac8cf221a6
+    path: tools/sourmash/sourmash_index.xml
