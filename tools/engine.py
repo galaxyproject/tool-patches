@@ -208,11 +208,24 @@ def start_tag(el):
     return f"<{el.tag}{attrs}>"
 
 
-def _found(base, body):
+# galaxy.util.asbool's true values, which Galaxy reads a validator's negate with (trimmed, in any case)
+_TRUE_VALUES = frozenset({"true", "yes", "on", "y", "t", "1"})
+
+
+def negated(el):
+    """Whether el's negate attribute is true, read as Galaxy reads a validator's (galaxy.util.asbool): a negated
+    validator inverts its test, so a present check doesn't count the element as a match. Any other value, or no
+    attribute, isn't negated."""
+    return el.get("negate", "").strip().lower() in _TRUE_VALUES
+
+
+def _found(base, kind, body):
     """What a check's path (and pattern) finds from base: for each element the path matches, in document order, the
     first match of the pattern in the element's own text (lxml .text, as replace_text reads it; no text reads as "");
-    without a pattern (present only), the element itself, as its start tag."""
+    without a pattern (present only), the element itself, as its start tag. A present check skips negated elements."""
     els = find(base, body["path"])
+    if kind == spec.PRESENT:
+        els = [e for e in els if not negated(e)]
     if body.get("pattern") is None:
         return [start_tag(e) for e in els]
     pattern = re.compile(body["pattern"])
@@ -223,18 +236,19 @@ def check_outcome(root, check):
     """(passes, what to show) for one check on root (docs/format.md#checks).
 
     - absent: fails when its path and pattern find anything; shows what they find.
-    - present: passes when its path (and pattern) find something; shows what they find.
+    - present: passes when its path (and pattern) find something; shows what they find. An element whose negate
+      attribute is true (negated) is never a match.
     - present with within: passes when they find something under every element within selects, also when within
       selects none; when it fails, shows the start tags of the elements under which they find nothing.
     """
     kind, body = unpack_check(check)
     if kind == spec.ABSENT:
-        found = _found(root, body)
+        found = _found(root, kind, body)
         return not found, found
     if "within" not in body:
-        found = _found(root, body)
+        found = _found(root, kind, body)
         return bool(found), found
-    per_site = [(site, _found(site, body)) for site in find(root, body["within"])]
+    per_site = [(site, _found(site, kind, body)) for site in find(root, body["within"])]
     missing = [start_tag(site) for site, found in per_site if not found]
     return (False, missing) if missing else (True, [x for _, found in per_site for x in found])
 

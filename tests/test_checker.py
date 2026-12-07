@@ -532,6 +532,31 @@ class CheckEvaluationTest(unittest.TestCase):
         each = present("validator", r"^\^\[A-Za-z0-9_.-\]\+\$$", within="inputs/param[@type='text']")
         self.assertEqual(self.outcome(not_negated, each), (True, ["^[A-Za-z0-9_.-]+$"]))
 
+    def test_present_never_matches_a_negated_element(self):
+        # a validator whose negate is true (as Galaxy reads it: trimmed, in any case) inverts its test: not a guard
+        validator = present("inputs/param/validator", r"^\^\[A-Za-z0-9_.-\]\+\$$")
+        each = present("validator", r"^\^\[A-Za-z0-9_.-\]\+\$$", within="inputs/param[@type='text']")
+        for value in ("true", "True", " TRUE ", "yes", "1"):
+            negated = GUARDED.replace('<validator type="regex">', f'<validator type="regex" negate="{value}">')
+            self.assertEqual(self.outcome(negated, validator), (False, []))
+            self.assertEqual(self.outcome(negated, present("inputs/param/validator")), (False, []))
+            self.assertEqual(self.outcome(negated, each), (False, ['<param name="sample_name" type="text">']))
+
+    def test_present_matches_beside_a_negated_element(self):
+        negated = '<validator type="regex" negate="true">^[A-Za-z0-9_.-]+$</validator>'
+        both = GUARDED.replace('<validator type="regex">', negated + '<validator type="regex">')
+        validator = present("inputs/param/validator", r"^\^\[A-Za-z0-9_.-\]\+\$$")
+        self.assertEqual(self.outcome(both, validator), (True, ["^[A-Za-z0-9_.-]+$"]))
+        self.assertEqual(self.outcome(both, present("inputs/param/validator")), (True, ['<validator type="regex">']))
+        each = present("validator", r"^\^\[A-Za-z0-9_.-\]\+\$$", within="inputs/param[@type='text']")
+        self.assertEqual(self.outcome(both, each), (True, ["^[A-Za-z0-9_.-]+$"]))
+
+    def test_negate_other_than_true_counts_as_a_match(self):
+        validator = present("inputs/param/validator", r"^\^\[A-Za-z0-9_.-\]\+\$$")
+        for value in ("no", "", "maybe"):
+            other = GUARDED.replace('<validator type="regex">', f'<validator type="regex" negate="{value}">')
+            self.assertEqual(self.outcome(other, validator), (True, ["^[A-Za-z0-9_.-]+$"]))
+
     def test_absent_reads_a_negated_element(self):
         negated = GUARDED.replace('<validator type="regex">', '<validator type="regex" negate="true">')
         self.assertEqual(self.hits(negated, check(path="inputs/param/validator", pattern=r"\+\$$")), ["+$"])
