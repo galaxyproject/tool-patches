@@ -77,8 +77,14 @@ Prefer the check any sound fix passes: deep lint requires upstream's own fix to 
 An `absent` check:
 
 1. **Pick the element the op edits**, usually the `command` or a `configfiles/configfile`, and use the op's `path` as the check's `path`.
-2. **Start from the bare value.** The first pattern to try is the value's placeholder alone, in every spelling Cheetah renders the same: `$name`, `${name}`, `$(name)`, `$[name]`, `$!name` and `${ name }` are all matched by `\$[!*]?[{(\[]?\s*name\b\s*[})\]]?`. Add context only when the bare value can't tell the hole from the fix.
-3. **Anchor it so the fix's own text can't trip it.** A fix usually keeps the value it fixes and wraps it (an identifier passed through `.replace(`, a value inside quotes): exclude the wrapping with a negative lookahead or lookbehind. For Galaxy's test tool `identifier_single_unsanitized`, `\$\{?input1\.element_identifier\}?(?!\.replace\()` matches the unsanitized `$input1.element_identifier` and skips `$input1.element_identifier.replace(".", "_")`. Never tell the hole from the fix by spelling alone (`\$\{name\}` against a fix that writes `$name`): a respelled hole would pass.
+2. **Start from the bare value.** The first pattern to try is the value's placeholder alone, in every spelling Cheetah renders the same: `$name`, `${name}`, `$(name)`, `$[name]`, `$!name` and `${ name }` are all matched by `\$[!*]?[{(\[]?[ \t]*name\b`. Add context only when the bare value can't tell the hole from the fix.
+3. **Exclude only a real cleaning, never the fix's incidental spelling.** A fix usually keeps reading the value it fixes, inside the call that cleans it or inside quotes. Exclude that context only when it really makes the value safe: a cleaning call such as `re.sub` with a class that keeps shell characters out, or `shlex.quote`, or quoting suited to the value (single quotes around a value whose sanitizer keeps the quote out). A `.replace(".", "_")` that leaves quotes and other shell characters through is no cleaning, and neither is `str(`, a closing bracket, a method that doesn't clean or the text next to the value. Don't tell the hole from the fix by how either is written (braces, whitespace, quote style): a hole written the fix's way would pass. A lookbehind can't step over a call (Python's are fixed width), so scan the value's line from its start, stepping over each place the call takes the value. For a made-up fix `#set $clean = re.sub(r'[^\w.-]', '_', str($input1.element_identifier))`:
+
+   ```
+   (?<![^\n])(?:re\.sub\(r'\[\^\\w\.-\]', '_', str\(\$|(?!re\.sub\(r'\[\^\\w\.-\]', '_', str\(\$)[^\n])*?\$[!*]?[{(\[]?[ \t]*input1\.element_identifier\b
+   ```
+
+   finds nothing on the fix's line, so the check passes there, and still finds the identifier read raw anywhere else, also later on the same line.
 
 A `present` check:
 

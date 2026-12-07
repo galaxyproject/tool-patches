@@ -426,14 +426,23 @@ class ChecksLintTest(unittest.TestCase):
             self.assertCheckProblem(security(check(reason=reason)), "check 0: reason must be a non-empty string")
 
 
-# Galaxy's test fixture identifier_single_unsanitized, before and after its fix (the example in docs/format.md#checks).
+# Galaxy's test fixture identifier_single_unsanitized, and its "fixed" form, which replaces only dots (the example in
+# docs/format.md#checks); then a made-up fix with a real cleaning call, and the check that steps over that call
+# (CONTRIBUTING.md#write-a-check).
+IDENTIFIER = r"\$[!*]?[{(\[]?[ \t]*input1\.element_identifier\b"
 IDENTIFIER_CHECK = {
     "absent": {
         "path": "command",
-        "pattern": r"\$\{?input1\.element_identifier\}?(?!\.replace\()",
+        "pattern": IDENTIFIER,
         "reason": "The input's element identifier reaches the shell unsanitized.",
     }
 }
+CLEANING = r"re\.sub\(r'\[\^\\w\.-\]', '_', str\(\$"
+STEPPING_CHECK = check(pattern=rf"(?<![^\n])(?:{CLEANING}|(?!{CLEANING})[^\n])*?{IDENTIFIER}")
+CLEANED = """<tool><command>
+#set $clean = re.sub(r'[^\\w.-]', '_', str($input1.element_identifier))
+echo 'identifier $clean' > 'output1';
+</command></tool>"""
 UNSANITIZED = "<tool><command>echo 'identifier $input1.element_identifier' > 'output1';</command></tool>"
 SANITIZED = """<tool><command>
 #set $clean_identifier = $input1.element_identifier.replace(".", "_")
@@ -462,9 +471,27 @@ class CheckEvaluationTest(unittest.TestCase):
 
     def test_example(self):
         self.assertEqual(self.hits(UNSANITIZED, IDENTIFIER_CHECK), ["$input1.element_identifier"])
-        braced = UNSANITIZED.replace("$input1.element_identifier", "${input1.element_identifier}")
-        self.assertEqual(self.hits(braced, IDENTIFIER_CHECK), ["${input1.element_identifier}"])
-        self.assertEqual(self.hits(SANITIZED, IDENTIFIER_CHECK), [])
+        for spelling in (
+            "${input1.element_identifier}",
+            "$(input1.element_identifier)",
+            "$[ input1.element_identifier ]",
+            "$!input1.element_identifier",
+        ):
+            respelled = UNSANITIZED.replace("$input1.element_identifier", spelling)
+            self.assertTrue(self.hits(respelled, IDENTIFIER_CHECK), spelling)
+        # replacing dots doesn't clean shell characters: the "fixed" fixture fails the check too
+        self.assertEqual(self.hits(SANITIZED, IDENTIFIER_CHECK), ["$input1.element_identifier"])
+
+    def test_stepping_over_a_cleaning_call(self):
+        self.assertEqual(self.hits(CLEANED, IDENTIFIER_CHECK), ["$input1.element_identifier"])
+        self.assertEqual(self.hits(CLEANED, STEPPING_CHECK), [])
+        self.assertTrue(self.hits(UNSANITIZED, STEPPING_CHECK))
+        self.assertTrue(self.hits(SANITIZED, STEPPING_CHECK))
+        raw_too = CLEANED.replace("element_identifier))", "element_identifier)) + $input1.element_identifier")
+        self.assertTrue(self.hits(raw_too, STEPPING_CHECK))
+        self.assertTrue(
+            self.hits(CLEANED.replace("</command>", "cat ${input1.element_identifier}</command>"), STEPPING_CHECK)
+        )
 
     def test_any_matched_element(self):
         xml = "<tool><configfiles><configfile>safe</configfile><configfile>cat $x</configfile></configfiles></tool>"
@@ -712,7 +739,7 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(patch_yaml.layout_problems(text), [])
         block = (
             "checks:\n- absent:\n    path: command\n"
-            "    pattern: \\$\\{?input1\\.element_identifier\\}?(?!\\.replace\\()\n"
+            "    pattern: \\$[!*]?[{(\\[]?[ \\t]*input1\\.element_identifier\\b\n"
             f"    reason: {reason.strip()}\nprovenance:\n"
         )
         self.assertIn("    occurrences: 1\n" + block, text)  # between ops and provenance, the body in order

@@ -144,11 +144,11 @@ What must be absent from, or present in, the tool Galaxy loads: the vulnerable c
 checks:
 - absent:
     path: command
-    pattern: \$\{?input1\.element_identifier\}?(?!\.replace\()
+    pattern: \$[!*]?[{(\[]?[ \t]*input1\.element_identifier\b
     reason: The input's element identifier reaches the shell unsanitized.
 ```
 
-This check is for Galaxy's test tool `identifier_single_unsanitized`. Its command's first line, `echo 'identifier $input1.element_identifier' > 'output1';`, matches the pattern; the fixed command, which starts `#set $clean_identifier = $input1.element_identifier.replace(".", "_")` and echoes `$clean_identifier`, doesn't, because the negative lookahead skips the identifier that goes through `.replace(`.
+This check is for Galaxy's test tool `identifier_single_unsanitized`, whose command's first line, `echo 'identifier $input1.element_identifier' > 'output1';`, reads the identifier raw. The pattern finds the identifier in every placeholder spelling Cheetah renders the same (`$x`, `${x}`, `$(x)`, `$[x]`, with an optional `!` or `*` after the `$` and spaces inside the bracket). It also fails on Galaxy's fixed fixture, `identifier_single_unsanitized_fixed`, which starts `#set $clean_identifier = $input1.element_identifier.replace(".", "_")`: replacing dots doesn't clean the quote or the other shell characters, so that fixture still lets them reach the shell, and a check that passed it would be telling the fix by its spelling. A fix that cleans the value with a real cleaning call passes a check that steps over that call ([CONTRIBUTING.md](../CONTRIBUTING.md#write-a-check) has one).
 
 A fix that lives only in the inputs, such as a validator added to a parameter, leaves the command as it was, so there is no construct to forbid. Its check says what must be there instead. For a made-up tool whose text parameter `sample_name` reaches the command, and a fix that adds `<validator type="regex">^[A-Za-z0-9_.-]+$</validator>` to it:
 
