@@ -119,11 +119,9 @@ def checked_contents(data):
     return [a for a in authored if isinstance(a, dict) and a.get("kind") in spec.CHECKED_KINDS]
 
 
-def check_failures(data, root):
-    """(index, matched text) of each of the file's checks that fails on root (docs/format.md#checks)."""
-    return [
-        (i, hits[0]) for i, check in enumerate(data.get("checks") or []) if (hits := engine.check_hits(root, check))
-    ]
+def check_outcomes(data, root):
+    """{index: (passes, what to show)} of each of the file's checks on root (engine.check_outcome)."""
+    return {i: engine.check_outcome(root, check) for i, check in enumerate(data.get("checks") or [])}
 
 
 def evaluate_file(data, root, tool_path=None, galaxy_series=None, with_model=True, kind=None):
@@ -370,7 +368,8 @@ def _lint_selector(where, target):
 
 
 def _lint_checks(data):
-    """The checks list (docs/format.md#checks): its shape, and the files that may carry it."""
+    """The checks list (docs/format.md#checks): its shape, and the files that may carry it. A body's key order is
+    layout lint's (tools/patch_yaml.py)."""
     checks = data["checks"]
     if not checks_allowed(data):
         kind = data.get("kind")
@@ -391,18 +390,31 @@ def _lint_checks(data):
         except engine.OpError as e:
             errs.append(f"{where}: {e}; the check types are {list(spec.CHECK_TYPES)}")
             continue
-        if not isinstance(body, dict) or set(body) != set(spec.CHECK_ORDER):
-            errs.append(f"{where} {kind}: fields must be {list(spec.CHECK_ORDER)}")
+        fields, required = spec.CHECK_FIELDS[kind], spec.CHECK_REQUIRED[kind]
+        if kind == spec.ABSENT and isinstance(body, dict) and "within" in body:
+            errs.append(f"{where}: within is only for present checks")
             continue
-        bad = [k for k in spec.CHECK_ORDER if not isinstance(body[k], str)]
+        if not isinstance(body, dict) or not set(required) <= set(body) <= set(fields):
+            optional = [k for k in fields if k not in required]
+            note = f" ({' and '.join(optional)} optional)" if optional else ""
+            errs.append(f"{where} {kind}: fields must be {list(fields)}{note}")
+            continue
+        bad = [k for k in fields if k in body and not isinstance(body[k], str)]
         errs += [f"{where}: {k} must be a string" for k in bad]
+        if "within" in body and "within" not in bad:
+            if not body["within"].strip():
+                errs.append(f"{where}: within must be a non-empty selector")
+            else:
+                errs += _lint_selector(f"{where} within", body["within"])
         if "path" not in bad:
             errs += _lint_selector(where, body["path"])
-        if "pattern" not in bad:
+        if "pattern" in body and "pattern" not in bad:
             try:
                 re.compile(body["pattern"])
             except re.error as e:
                 errs.append(f"{where}: pattern doesn't compile: {e}")
+            if not body["pattern"]:
+                errs.append(f"{where}: pattern must be non-empty")
         if "reason" not in bad and body["reason"].strip() in ("", "TODO"):
             errs.append(f"{where}: reason must be a non-empty string")
     return errs
@@ -651,29 +663,59 @@ def deep_lint(data, contents, record=None):
 
 
 def checks_authored_problems(where, data, root):
-    """Deep lint of the checks on a content the file was written for (root, expanded): each check matches it, since
-    the hole is there, and doesn't match the tool Galaxy loads from it with every unit of the file applied, nor, for a
-    mixed file with compat ops, the tool with its compat unit left out, which a Galaxy below the compat ops'
-    needed_from loads (so a check can't pass only because a compat op ran)."""
-    errs = []
-    failing = dict(check_failures(data, root))
-    for i in range(len(data["checks"])):
-        if i not in failing:
-            errs.append(f"{where}: check {i} doesn't match the content the file was written for")
-    patched = dict(check_failures(data, loaded_root(data, root)))
-    for i, text in patched.items():
-        errs.append(f"{where}: check {i} matches the patched tool: {text!r}")
+    """Deep lint of the checks on a content the file was written for (root, expanded): each check fails on it, since
+    the hole is there, and passes on the tool Galaxy loads from it with every unit of the file applied and, for a mixed
+    file with compat ops, on the tool with its compat unit left out, which a Galaxy below the compat ops' needed_from
+    loads (so a check can't pass only because a compat op ran)."""
+    errs = [
+        _check_message(where, data, i, "authored", shown) for i, (ok, shown) in check_outcomes(data, root).items() if ok
+    ]
+    patched = check_outcomes(data, loaded_root(data, root))
+    errs += [_check_message(where, data, i, "patched", shown) for i, (ok, shown) in patched.items() if not ok]
     if data.get("kind") == spec.MIXED and unit_ops(data, spec.COMPAT):
-        for i, text in check_failures(data, loaded_root(data, root, skip=(spec.COMPAT,))):
-            if i not in patched:
-                errs.append(f"{where}: check {i} matches the patched tool without its compat ops: {text!r}")
+        for i, (ok, shown) in check_outcomes(data, loaded_root(data, root, skip=(spec.COMPAT,))).items():
+            if not ok and patched[i][0]:
+                errs.append(_check_message(where, data, i, "without_compat", shown))
     return errs
 
 
 def checks_merge_problems(where, data, root):
-    """Deep lint of the checks at an upstream entry's merge (root, expanded): no check matches the merged content,
-    whatever the entry's merge_state, since upstream's fix must not trip them."""
-    return [f"{where}: check {i} matches the merged content: {text!r}" for i, text in check_failures(data, root)]
+    """Deep lint of the checks at an upstream entry's merge (root, expanded): every check passes on the merged content,
+    whatever the entry's merge_state, since upstream's fix must pass them."""
+    return [
+        _check_message(where, data, i, "merge", shown)
+        for i, (ok, shown) in check_outcomes(data, root).items()
+        if not ok
+    ]
+
+
+# How deep lint words a broken rule, by check type: authored (the check passes on a content the file was written for),
+# patched and without_compat (it fails on the patched tool, with or without the compat ops) and merge (it fails at an
+# upstream merge).
+_CHECK_MESSAGES = {
+    spec.ABSENT: {
+        "authored": "doesn't match the content the file was written for",
+        "patched": "matches the patched tool",
+        "without_compat": "matches the patched tool without its compat ops",
+        "merge": "matches the merged content",
+    },
+    spec.PRESENT: {
+        "authored": "already finds its guard in the content the file was written for",
+        "patched": "doesn't find its guard in the patched tool",
+        "without_compat": "doesn't find its guard in the patched tool without its compat ops",
+        "merge": "doesn't find its guard in the merged content",
+    },
+}
+
+
+def _check_message(where, data, i, rule, shown):
+    """A deep-lint problem with check i, and what it shows: the text an absent check matches, what a present check
+    finds where it shouldn't, or the element of within under which it finds nothing."""
+    kind, _ = engine.unpack_check(data["checks"][i])
+    message = f"{where}: check {i} {_CHECK_MESSAGES[kind][rule]}"
+    if not shown:
+        return message
+    return f"{message} under {shown[0]}" if kind == spec.PRESENT and rule != "authored" else f"{message}: {shown[0]!r}"
 
 
 def _evaluation(role, contents, repo, commit, path, expected, r, kind=None):

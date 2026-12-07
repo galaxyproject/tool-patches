@@ -84,6 +84,11 @@ def check(path="command", pattern=r"(?<!')\$input\b", reason="The input's path r
     return {"absent": {"path": path, "pattern": pattern, "reason": reason}}
 
 
+def present(path, pattern=None, within=None, reason="The sample name has no validator keeping it out of the shell."):
+    body = {"within": within, "path": path, "pattern": pattern, "reason": reason}
+    return {"present": {k: v for k, v in body.items() if v is not None}}
+
+
 def security(*checks, **changes):
     """A security file (which this collection's lint refuses as a kind) with one op and the given checks."""
     return patch(**{"kind": "security", "ops": [SECURITY_OP], "checks": list(checks) or None, **changes})
@@ -232,7 +237,7 @@ class ChecksLintTest(unittest.TestCase):
         self.assertCheckProblem(security(checks={"absent": check()["absent"]}), "checks must be a non-empty list")
 
     def test_one_check_type(self):
-        self.assertCheckProblem(security({"present": check()["absent"]}), "check 0: unknown check present")
+        self.assertCheckProblem(security({"exists": check()["absent"]}), "check 0: unknown check exists")
         self.assertCheckProblem(security({**check(), "kind": "security"}), "check 0: a check must be a single")
         self.assertCheckProblem(security(check(), "absent"), "check 1: a check must be a single")
 
@@ -242,8 +247,41 @@ class ChecksLintTest(unittest.TestCase):
             self.assertCheckProblem(security({"absent": bad}), "check 0 absent: fields must be ['path', 'pattern'")
 
     def test_fields_are_strings(self):
-        for k in spec.CHECK_ORDER:
+        for k in spec.CHECK_FIELDS["absent"]:
             self.assertCheckProblem(security({"absent": {**check()["absent"], k: 1}}), f"check 0: {k} must be a string")
+        for k in spec.CHECK_ORDER:
+            body = {**present("validator", "x", within=".//param")["present"], k: 1}
+            self.assertCheckProblem(security({"present": body}), f"check 0: {k} must be a string")
+
+    def test_present_fields(self):
+        self.assertChecksClean(
+            security(present(".//param[@name='sample_name']/validator", r"^\^\[A-Za-z0-9_.-\]\+\$$"))
+        )
+        self.assertChecksClean(security(present(".//param[@name='sample_name']/sanitizer[@invalid_char='']")))
+        self.assertChecksClean(security(present("validator", "x", within=".//param[@type='text']")))
+        message = (
+            "check 0 present: fields must be ['within', 'path', 'pattern', 'reason'] (within and pattern optional)"
+        )
+        for body in ({"path": "validator"}, {"reason": "r"}, {**present("validator")["present"], "flags": "i"}):
+            self.assertCheckProblem(security({"present": body}), message)
+
+    def test_pattern_non_empty(self):
+        self.assertCheckProblem(security(check(pattern="")), "check 0: pattern must be non-empty")
+        self.assertCheckProblem(security(present("validator", "")), "check 0: pattern must be non-empty")
+
+    def test_within(self):
+        self.assertCheckProblem(
+            security({"absent": {"within": ".//param", **check()["absent"]}}), "check 0: within is only for present"
+        )
+        for within in ("", " "):
+            self.assertCheckProblem(
+                security(present("validator", within=within)), "check 0: within must be a non-empty selector"
+            )
+        for within in ("param[", "{", "@name"):
+            self.assertCheckProblem(
+                security(present("validator", within=within)), f"check 0 within: invalid selector {within!r}"
+            )
+        self.assertCheckProblem(security(present("validator", within="./@id")), "check 0 within: the selector targets")
 
     def test_pattern_compiles(self):
         self.assertCheckProblem(security(check(pattern="(?<!'\\$input")), "check 0: pattern doesn't compile:")
@@ -291,9 +329,24 @@ echo 'identifier $clean_identifier' > 'output1';
 </command></tool>"""
 
 
+# A made-up tool with a text parameter, without and with a regular-expression validator.
+UNGUARDED = """<tool><inputs><param name="sample_name" type="text"/></inputs>
+<command>echo '$sample_name' > out</command></tool>"""
+GUARDED = UNGUARDED.replace(
+    '<param name="sample_name" type="text"/>',
+    '<param name="sample_name" type="text"><validator type="regex">^[A-Za-z0-9_.-]+$</validator></param>',
+)
+
+
 class CheckEvaluationTest(unittest.TestCase):
+    def outcome(self, xml, check):
+        return engine.check_outcome(engine.parse_fragment(xml), check)
+
     def hits(self, xml, check):
-        return engine.check_hits(engine.parse_fragment(xml), check)
+        """What an absent check finds, checking that it passes exactly when that is nothing."""
+        passes, found = self.outcome(xml, check)
+        self.assertEqual(passes, not found)
+        return found
 
     def test_example(self):
         self.assertEqual(self.hits(UNSANITIZED, IDENTIFIER_CHECK), ["$input1.element_identifier"])
@@ -308,7 +361,7 @@ class CheckEvaluationTest(unittest.TestCase):
         self.assertEqual(self.hits(xml, check(path="configfiles/configfile", pattern="unsafe")), [])
 
     def test_no_element_passes(self):
-        self.assertEqual(self.hits(UNSANITIZED, check(path="configfiles/configfile", pattern="")), [])
+        self.assertEqual(self.hits(UNSANITIZED, check(path="configfiles/configfile", pattern="x")), [])
 
     def test_own_text_only(self):
         # the element's own text (lxml .text), as replace_text reads it; an element without text reads as ""
@@ -322,10 +375,39 @@ class CheckEvaluationTest(unittest.TestCase):
         self.assertEqual(self.hits(UNSANITIZED, check(pattern="(?i)IDENTIFIER")), ["identifier"])
         self.assertEqual(self.hits(UNSANITIZED, check(pattern="output1';$")), ["output1';"])
 
-    def test_check_failures(self):
-        data = security(check(pattern="nothing"), IDENTIFIER_CHECK, check(pattern="echo"))
+    def test_check_outcomes(self):
+        data = security(check(pattern="nothing"), IDENTIFIER_CHECK, present("command", "echo"), present("help"))
         root = engine.parse_fragment(UNSANITIZED)
-        self.assertEqual(checker.check_failures(data, root), [(1, "$input1.element_identifier"), (2, "echo")])
+        self.assertEqual(
+            checker.check_outcomes(data, root),
+            {0: (True, []), 1: (False, ["$input1.element_identifier"]), 2: (True, ["echo"]), 3: (False, [])},
+        )
+
+    def test_present(self):
+        # passes when some element the path matches has the pattern in its text; without a pattern, when the path
+        # matches any element; fails otherwise, also when the path matches nothing
+        validator = present("inputs/param/validator", r"^\^\[A-Za-z0-9_.-\]\+\$$")
+        self.assertEqual(self.outcome(GUARDED, validator), (True, ["^[A-Za-z0-9_.-]+$"]))
+        self.assertEqual(self.outcome(UNGUARDED, validator), (False, []))
+        self.assertEqual(self.outcome(GUARDED.replace("+$", "+"), validator), (False, []))
+        self.assertEqual(self.outcome(GUARDED, present("inputs/param/validator")), (True, ['<validator type="regex">']))
+        self.assertEqual(self.outcome(UNGUARDED, present("inputs/param/validator")), (False, []))
+        two = GUARDED.replace("<validator", '<validator type="length" min="1"/><validator', 1)
+        self.assertEqual(self.outcome(two, validator), (True, ["^[A-Za-z0-9_.-]+$"]))
+
+    def test_present_within(self):
+        # path is relative to each element within selects; passes when every one has a match under it, and when
+        # within selects nothing; when it fails, shows the elements without one
+        each = present("validator", r"^\^\[A-Za-z0-9_.-\]\+\$$", within="inputs/param[@type='text']")
+        self.assertEqual(self.outcome(GUARDED, each), (True, ["^[A-Za-z0-9_.-]+$"]))
+        self.assertEqual(self.outcome(UNGUARDED, each), (False, ['<param name="sample_name" type="text">']))
+        both = GUARDED.replace("</inputs>", '<param name="label" type="text"/></inputs>')
+        self.assertEqual(self.outcome(both, each), (False, ['<param name="label" type="text">']))
+        self.assertEqual(self.outcome(UNSANITIZED, each), (True, []))
+        self.assertEqual(
+            self.outcome(both, present(".", within="inputs/param")),
+            (True, ['<param name="sample_name" type="text">', '<param name="label" type="text">']),
+        )
 
 
 def write_collection(root, files):
@@ -495,6 +577,26 @@ class LayoutTest(unittest.TestCase):
         multi = security(check(reason="One sentence\nover two lines."))
         self.assertIn("    reason: |-\n      One sentence\n      over two lines.\n", patch_yaml.dump(multi))
 
+    def test_present_check_layout(self):
+        body = {"reason": "The sample name has no validator.", "path": "validator", "within": ".//param[@type='text']"}
+        data = security({"present": body})
+        text = patch_yaml.dump(data)
+        self.assertEqual(checker.yaml.safe_load(text), data)
+        self.assertEqual(patch_yaml.layout_problems(text), [])
+        self.assertIn(
+            "checks:\n- present:\n    within: .//param[@type='text']\n    path: validator\n"
+            "    reason: The sample name has no validator.\n",
+            text,
+        )
+        swapped = text.replace(
+            "    within: .//param[@type='text']\n    path: validator\n",
+            "    path: validator\n    within: .//param[@type='text']\n",
+        )
+        self.assertEqual(checker.yaml.safe_load(swapped), data)
+        self.assertEqual(
+            patch_yaml.layout_problems(swapped), ["check 0: keys must be in the order ['within', 'path', 'reason']"]
+        )
+
 
 TOOL = """<tool id="t" name="t" version="1.0">
     <command>ln -s {input} x.txt &amp;&amp; wc -l x.txt</command>
@@ -502,6 +604,20 @@ TOOL = """<tool id="t" name="t" version="1.0">
     <outputs><data name="out" format="txt" from_work_dir="x.txt"/></outputs>
 </tool>
 """
+
+
+# A made-up tool whose text parameter reaches the command; the fix adds a validator.
+V_PARAM = '<param name="sample_name" type="text"/>'
+V_GUARDED = '<param name="sample_name" type="text"><validator type="regex">^[A-Za-z0-9_.-]+$</validator></param>'
+V_TOOL = f"""<tool id="v" name="v" version="1.0">
+    <command>echo '$sample_name' > out.txt</command>
+    <inputs>{V_PARAM}</inputs>
+    <outputs><data name="out" format="txt" from_work_dir="out.txt"/></outputs>
+</tool>
+"""
+V_OP = {"replace_element": {"path": "inputs/param", "old": V_PARAM, "new": V_GUARDED, "occurrences": 1}}
+# whole value, end-anchored: the fix's validator, verbatim
+V_PATTERN = r"^\^\[A-Za-z0-9_.-\]\+\$$"
 
 
 class DeepLintTest(unittest.TestCase):
@@ -512,17 +628,22 @@ class DeepLintTest(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.repo = os.path.join(cls.tmp.name, "tools")
         os.makedirs(os.path.join(cls.repo, "tools", "t"))
+        os.makedirs(os.path.join(cls.repo, "tools", "v"))
         git = ["git", "-C", cls.repo, "-c", "user.name=test", "-c", "user.email=test@example.org"]
         subprocess.run([*git, "init", "-q"], check=True)
         cls.commits = {}
-        for name, command in (
-            ("pre", "ln -s $input"),  # before the fix (and before quoting)
-            ("post", "cp $input"),  # the compat fix applied
-            ("other", "cat $input >"),  # upstream fixed it another way
-            ("quoted", "ln -s '$input'"),  # only the security fix applied
+        for name, path, text in (
+            ("pre", "t", TOOL.replace("ln -s {input}", "ln -s $input")),  # before the fix (and before quoting)
+            ("post", "t", TOOL.replace("ln -s {input}", "cp $input")),  # the compat fix applied
+            ("other", "t", TOOL.replace("ln -s {input}", "cat $input >")),  # upstream fixed it another way
+            ("quoted", "t", TOOL.replace("ln -s {input}", "ln -s '$input'")),  # only the security fix applied
+            # a text parameter without a validator, with the one the fix adds, and with one that lets anything through
+            ("unguarded", "v", V_TOOL),
+            ("guarded", "v", V_TOOL.replace(V_PARAM, V_GUARDED)),
+            ("lax", "v", V_TOOL.replace(V_PARAM, V_GUARDED.replace("[A-Za-z0-9_.-]+", "[\\s\\S]*"))),
         ):
-            with open(os.path.join(cls.repo, "tools", "t", "t.xml"), "w") as f:
-                f.write(TOOL.replace("ln -s {input}", command))
+            with open(os.path.join(cls.repo, "tools", path, f"{path}.xml"), "w") as f:
+                f.write(text)
             subprocess.run([*git, "add", "-A"], check=True)
             subprocess.run([*git, "commit", "-q", "-m", name], check=True)
             out = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True)
@@ -652,6 +773,73 @@ class DeepLintTest(unittest.TestCase):
         fixed = upstream(merge_commit=self.commits["other"], merge_state="applied")
         errs, _ = self.deep(self.checked(check(pattern=r"ln -s \$input\b"), ups=[fixed]))
         self.assertEqual(errs, [])
+
+    def guarded(self, *checks, at="unguarded", ups=()):
+        """A security file adding the validator, authored against the made-up tool's content at."""
+        authored_v = authored(commit=self.commits[at], path="tools/v/v.xml")
+        return security(*checks, ops=[V_OP], upstream=list(ups), provenance={"authored_against": [authored_v]})
+
+    def v_where(self, at):
+        return f"example/tools {self.commits[at][:11]} (tools/v/v.xml)"
+
+    def test_present_checks_pass(self):
+        fixed = upstream(merge_commit=self.commits["guarded"])
+        checks = (
+            present("inputs/param[@name='sample_name']/validator", V_PATTERN),
+            present("inputs/param[@name='sample_name']/validator"),
+            present("validator", V_PATTERN, within="inputs/param[@type='text']"),
+        )
+        errs, record = self.deep(self.guarded(*checks, ups=[fixed]))
+        self.assertEqual(errs, [])
+        self.assertEqual([r["found"] for r in record], ["applied", "already_applied"])
+
+    def test_present_check_must_fail_on_the_authored_content(self):
+        errs, _ = self.deep(self.guarded(present("inputs/param/validator", V_PATTERN), at="guarded"))
+        self.assertIn(
+            f"{self.v_where('guarded')}: check 0 already finds its guard in the content the file was written for:"
+            " '^[A-Za-z0-9_.-]+$'",
+            errs,
+        )
+
+    def test_present_check_must_pass_on_the_patched_tool(self):
+        errs, _ = self.deep(self.guarded(present("inputs/param/sanitizer")))
+        self.assertEqual(errs, [f"{self.v_where('unguarded')}: check 0 doesn't find its guard in the patched tool"])
+        errs, _ = self.deep(self.guarded(present("sanitizer", within="inputs/param")))
+        self.assertEqual(
+            errs,
+            [
+                f"{self.v_where('unguarded')}: check 0 doesn't find its guard in the patched tool"
+                ' under <param name="sample_name" type="text">'
+            ],
+        )
+
+    def test_present_check_must_pass_at_the_merge(self):
+        # An upstream validator that lets anything through fails a whole-value, end-anchored pattern, whatever the
+        # merge_state; a loose pattern would let it pass.
+        lax = upstream(merge_commit=self.commits["lax"], merge_state="mismatch")
+        errs, _ = self.deep(self.guarded(present("inputs/param/validator", V_PATTERN), ups=[lax]))
+        where = f"example/tools#7 merge {self.commits['lax'][:11]} (tools/v/v.xml)"
+        self.assertEqual(errs, [f"{where}: check 0 doesn't find its guard in the merged content"])
+        errs, _ = self.deep(self.guarded(present("inputs/param/validator", r"^\^\[[^\]]*\][+*]\$$"), ups=[lax]))
+        self.assertEqual(errs, [])
+
+    def test_present_check_without_compat_ops(self):
+        # a mixed file whose compat op adds the guard: the check passes only because the compat op ran
+        security_op = {
+            "kind": "security",
+            "replace_text": {"path": "command", "old": "'$sample_name'", "new": "'${sample_name}'", "occurrences": 1},
+        }
+        data = patch(
+            kind="mixed",
+            ops=[security_op, {"kind": "compat", **V_OP}],
+            checks=[present("inputs/param/validator", V_PATTERN)],
+            provenance={"authored_against": [authored(commit=self.commits["unguarded"], path="tools/v/v.xml")]},
+        )
+        errs, _ = self.deep(data)
+        self.assertEqual(
+            errs,
+            [f"{self.v_where('unguarded')}: check 0 doesn't find its guard in the patched tool without its compat ops"],
+        )
 
     def test_checks_in_mixed_file(self):
         both = [authored(commit=self.commits["pre"], kind=k) for k in ("security", "compat")]
