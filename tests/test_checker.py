@@ -136,6 +136,24 @@ class StaticLintTest(unittest.TestCase):
     def test_unknown_upstream_key(self):
         self.assertProblem(patch(upstream=[upstream(state="applied")]), "upstream 0: needs")
 
+    # ---- reproducibility_reason and galaxy_change (rules Galaxy's lenient loading left to lint) ----
+
+    def test_reproducibility_reason_non_empty(self):
+        self.assertClean(patch(reproducibility_reason="Jobs write the same bytes."))
+        for bad in ("", "  ", "TODO", 5, ["a reason"]):
+            self.assertProblem(patch(reproducibility_reason=bad), "reproducibility_reason must be a non-empty string")
+
+    def test_galaxy_change_required(self):
+        self.assertProblem(patch(galaxy_change=None), "galaxy_change is required")
+
+    def test_galaxy_change_has_one_ref(self):
+        self.assertClean(patch(galaxy_change=[{"repo": "galaxyproject/galaxy", "commit": "64360a61721"}]))
+        for entry in (
+            {"repo": "galaxyproject/galaxy"},
+            {"repo": "galaxyproject/galaxy", "pr": 25005, "commit": "64360a61721"},
+        ):
+            self.assertProblem(patch(galaxy_change=[entry]), "galaxy_change 0: needs repo and exactly one of")
+
     # ---- provenance ----
 
     def test_provenance_required(self):
