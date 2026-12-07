@@ -521,6 +521,21 @@ class CheckEvaluationTest(unittest.TestCase):
             (True, ['<param name="sample_name" type="text">', '<param name="label" type="text">']),
         )
 
+    def test_negate_false_counts_as_a_match(self):
+        not_negated = GUARDED.replace('<validator type="regex">', '<validator type="regex" negate="false">')
+        validator = present("inputs/param/validator", r"^\^\[A-Za-z0-9_.-\]\+\$$")
+        self.assertEqual(self.outcome(not_negated, validator), (True, ["^[A-Za-z0-9_.-]+$"]))
+        self.assertEqual(
+            self.outcome(not_negated, present("inputs/param/validator")),
+            (True, ['<validator type="regex" negate="false">']),
+        )
+        each = present("validator", r"^\^\[A-Za-z0-9_.-\]\+\$$", within="inputs/param[@type='text']")
+        self.assertEqual(self.outcome(not_negated, each), (True, ["^[A-Za-z0-9_.-]+$"]))
+
+    def test_absent_reads_a_negated_element(self):
+        negated = GUARDED.replace('<validator type="regex">', '<validator type="regex" negate="true">')
+        self.assertEqual(self.hits(negated, check(path="inputs/param/validator", pattern=r"\+\$$")), ["+$"])
+
 
 def write_collection(root, files):
     """A collection at root with files {key path under patches/: text} and a current collection.yml."""
