@@ -84,8 +84,9 @@ CHECKED_KINDS = (None, SECURITY)
 # provenance: the collection's own metadata about a file (Galaxy doesn't validate it). authored_against lists the
 # contents the file was written for: in this collection, a git commit of a content repository with the tool's path
 # (the format's Tool Shed entries, a changeset of the key's own repository, are refused here); kind (mixed files only)
-# limits the content's checks to that kind's unit.
-PROVENANCE_ORDER = ("authored_against",)
+# limits the content's checks to that kind's unit. open_upstream lists the indexes of the checks whose hole the security
+# upstream merges leave open: deep lint requires them to fail at those merges instead of passing (lint only).
+PROVENANCE_ORDER = ("authored_against", "open_upstream")
 AUTHORED_GIT_KEYS = {"repo", "commit", "path"}
 AUTHORED_SHED_KEYS = {"tool_shed", "path"}
 AUTHORED_ORDER = ("repo", "commit", "tool_shed", "path", "kind")

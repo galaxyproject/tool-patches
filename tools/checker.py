@@ -301,6 +301,53 @@ def _lint_path(where, path):
     return []
 
 
+def open_upstream(data):
+    """The check indexes provenance.open_upstream lists, as a set; empty when it lists none, or isn't a list of
+    integers (lint reports that)."""
+    prov = data.get("provenance")
+    listed = prov.get("open_upstream") if isinstance(prov, dict) else None
+    if not isinstance(listed, list) or not all(_is_int(i) for i in listed):
+        return set()
+    return set(listed)
+
+
+def security_upstream(data):
+    """The upstream entries a file's checks are evaluated at (spec.CHECKED_KINDS)."""
+    ups = data.get("upstream")
+    return (
+        [u for u in ups if isinstance(u, dict) and u.get("kind") in spec.CHECKED_KINDS] if isinstance(ups, list) else []
+    )
+
+
+def _lint_open_upstream(data):
+    """provenance.open_upstream (docs/format.md#provenance): a non-empty list of distinct check indexes in ascending
+    order, each naming one of the file's checks, in a file with a security upstream entry."""
+    prov = data["provenance"]
+    if not isinstance(prov, dict) or "open_upstream" not in prov:
+        return []
+    listed = prov["open_upstream"]
+    if not isinstance(listed, list) or not listed or not all(_is_int(i) for i in listed):
+        return ["provenance.open_upstream must be a non-empty list of check indexes"]
+    errs = []
+    if listed != sorted(set(listed)):
+        errs.append("provenance.open_upstream: indexes must be distinct and in ascending order")
+    checks = data.get("checks")
+    if not isinstance(checks, list) or not checks:
+        errs.append("provenance.open_upstream is only for a file with checks")
+    else:
+        errs += [
+            f"provenance.open_upstream: no check {i} (the file has {len(checks)})"
+            for i in listed
+            if not 0 <= i < len(checks)
+        ]
+    if not security_upstream(data):
+        errs.append(
+            "provenance.open_upstream needs an upstream entry without kind or with kind: security (the merge that"
+            " leaves the hole open)"
+        )
+    return errs
+
+
 def _lint_provenance(prov, data):
     """The provenance mapping (docs/format.md#provenance)."""
     if not isinstance(prov, dict):
@@ -606,6 +653,7 @@ def lint_patch(data):
         errs += _lint_checks(data)
     if "provenance" in data:
         errs += _lint_provenance(data["provenance"], data)
+        errs += _lint_open_upstream(data)
     return errs
 
 
@@ -786,29 +834,33 @@ def checks_authored_problems(where, data, root):
 
 def checks_merge_problems(where, data, root):
     """Deep lint of the checks at an upstream entry's merge (root, expanded): every check passes on the merged content,
-    whatever the entry's merge_state, since upstream's fix must pass them."""
+    whatever the entry's merge_state, since upstream's fix must pass them; a check provenance.open_upstream lists fails
+    there instead, since the merge leaves its hole open."""
+    still_open = open_upstream(data)
     return [
-        _check_message(where, data, i, "merge", shown)
+        _check_message(where, data, i, "open" if i in still_open else "merge", shown)
         for i, (ok, shown) in check_outcomes(data, root).items()
-        if not ok
+        if ok == (i in still_open)
     ]
 
 
 # How deep lint words a broken rule, by check type: authored (the check passes on a content the file was written for),
-# patched and without_compat (it fails on the patched tool, with or without the compat ops) and merge (it fails at an
-# upstream merge).
+# patched and without_compat (it fails on the patched tool, with or without the compat ops), merge (it fails at an
+# upstream merge) and open (a check provenance.open_upstream lists passes at an upstream merge).
 _CHECK_MESSAGES = {
     spec.ABSENT: {
         "authored": "doesn't match the content the file was written for",
         "patched": "matches the patched tool",
         "without_compat": "matches the patched tool without its compat ops",
         "merge": "matches the merged content",
+        "open": "isn't open upstream any more (it doesn't match the merged content): drop it from open_upstream",
     },
     spec.PRESENT: {
         "authored": "already finds its guard in the content the file was written for",
         "patched": "doesn't find its guard in the patched tool",
         "without_compat": "doesn't find its guard in the patched tool without its compat ops",
         "merge": "doesn't find its guard in the merged content",
+        "open": "isn't open upstream any more (it finds its guard in the merged content): drop it from open_upstream",
     },
 }
 
@@ -818,7 +870,7 @@ def _check_message(where, data, i, rule, shown):
     finds where it shouldn't, or the element of within under which it finds nothing."""
     kind, _ = engine.unpack_check(data["checks"][i])
     message = f"{where}: check {i} {_CHECK_MESSAGES[kind][rule]}"
-    if not shown:
+    if not shown or rule == "open":
         return message
     return f"{message} under {shown[0]}" if kind == spec.PRESENT and rule != "authored" else f"{message}: {shown[0]!r}"
 

@@ -95,7 +95,7 @@ A `present` check:
 Both types:
 
 1. **Write one `reason` sentence** describing the exposure, as an admin should read it ("The input's element identifier reaches the shell unsanitized.", "The sample name has no validator keeping it out of the shell."), never how to exploit it.
-2. **Run `make lint-deep`.** It requires each check to fail on the content the file was written for, and to pass on the patched tool (in a mixed file, also with its compat ops left out, as a Galaxy below their `needed_from` loads it) and on the content at each security `upstream` merge. An `absent` check that the upstream fix trips is too broad: narrow the pattern. A `present` check that the upstream fix fails names a form of guard upstream didn't write: if upstream's guard is sound, pick a pattern both pass.
+2. **Run `make lint-deep`.** It requires each check to fail on the content the file was written for, and to pass on the patched tool (in a mixed file, also with its compat ops left out, as a Galaxy below their `needed_from` loads it) and on the content at each security `upstream` merge. An `absent` check that the upstream fix trips is too broad: narrow the pattern. A `present` check that the upstream fix fails names a form of guard upstream didn't write: if upstream's guard is sound, pick a pattern both pass. When upstream's merge really leaves the hole open (the PR fixed other holes, not this one), list the check's index in [`provenance.open_upstream`](docs/format.md#open_upstream): deep lint then requires it to fail at the merge, and says when a later merge closes the hole, so the index can be dropped.
 
 ## Galaxy versions that read these files
 

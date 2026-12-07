@@ -190,14 +190,14 @@ When all of a file's checks pass, the hole is closed in the loaded tool.
 
 1. each check fails on each `provenance.authored_against` content without a `kind` or with `kind: security`: the hole is there in what the file was written for, and a check that passes there can't tell the hole from the fix;
 2. each check passes on the tool loaded from each of those contents, with all of the file's units applied (each on the result of the ones before, as Galaxy applies them), and, in a mixed file with compat ops, on the tool loaded with its compat ops left out, as a Galaxy below their `needed_from` loads it: a check must not pass only because a compat op ran;
-3. each check passes on the content at the `merge_commit` of each `upstream` entry without a `kind` or with `kind: security`, whatever its `merge_state`: the upstream fix must pass the check, and a `mismatch` merge that passes is the "fixed some other way" case.
+3. each check passes on the content at the `merge_commit` of each `upstream` entry without a `kind` or with `kind: security`, whatever its `merge_state`: the upstream fix must pass the check, and a `mismatch` merge that passes is the "fixed some other way" case. A check whose hole those merges leave open is listed in [`provenance.open_upstream`](#open_upstream) and must fail there instead.
 
 [CONTRIBUTING.md](../CONTRIBUTING.md#write-a-check) says how to write a check. Not in the format yet: a site's waiver of a failing check, check kinds on single ops, a field for regular expression flags, selectors that read attribute values, and checks on files with only an `advisory`.
 
 <a id="provenance"></a>
 ### provenance
 
-The collection's own metadata about the file, last in the file. Galaxy reads the key but doesn't validate what is in it. It has one key, `authored_against`: a non-empty list of the contents the file was written for, each one the tool as it is in a content repository. In this collection every entry is a git commit:
+The collection's own metadata about the file, last in the file. Galaxy reads the key but doesn't validate what is in it. Its keys are `authored_against` and, in a file with checks, `open_upstream`, in that order. `authored_against` is a non-empty list of the contents the file was written for, each one the tool as it is in a content repository. In this collection every entry is a git commit:
 
 | Key | Rules |
 |---|---|
@@ -216,7 +216,22 @@ provenance:
     path: tools/hicexplorer/hicMergeMatrixBins.xml
 ```
 
-List each content the file was checked on; deep lint evaluates each one. Galaxy accepts `provenance` and the upstream keys `dropped`, `variant` and `merge_state` from the Galaxy change that adds them ([CONTRIBUTING.md](../CONTRIBUTING.md#galaxy-versions-that-read-these-files) names it); an older Galaxy refuses a file with them as having unknown keys.
+List each content the file was checked on; deep lint evaluates each one.
+
+<a id="open_upstream"></a>
+`open_upstream` lists the [checks](#checks) whose hole the security upstream merges leave open: the upstream PR fixed other holes, not this one. It is a non-empty list of distinct check indexes into `checks`, in ascending order, each naming a check, and only in a file with checks and an `upstream` entry without a `kind` or with `kind: security`. Deep lint requires each listed check to **fail** at every such merge, instead of passing there, and still to fail on the contents the file was written for and pass on the patched tool. When a later merge closes the hole, deep lint reports `check N isn't open upstream any more`, and the index is dropped. It is for lint only: Galaxy doesn't read it.
+
+```yaml
+provenance:
+  authored_against:
+  - repo: example/tools
+    commit: 0123456789abcdef0123456789abcdef01234567
+    path: tools/sample/sample.xml
+  open_upstream:
+  - 0
+```
+
+Galaxy accepts `provenance` and the upstream keys `dropped`, `variant` and `merge_state` from the Galaxy change that adds them ([CONTRIBUTING.md](../CONTRIBUTING.md#galaxy-versions-that-read-these-files) names it); an older Galaxy refuses a file with them as having unknown keys.
 
 <a id="reproducibility"></a>
 ## Reproducibility
@@ -355,11 +370,11 @@ Two properties must hold wherever a file is `applied`; `checker.py check` and de
 - **Paths**: every file under `patches/` is a `.yml` key as in [Keys and paths](#keys-and-paths), with a path-safe version.
 - **Fields**: the [top-level fields](#top-level-fields), their types and order, `kind: compat`, `reproducibility: identical` with a `reproducibility_reason` (below the [proposed level](#security-the-fix-may-change-what-jobs-do)), a quoted `needed_from`, well-formed `galaxy_change` and [`upstream`](#upstream) entries, and a [`provenance`](#provenance) with full commit shas.
 - **Ops**: exactly one op type with exactly its fields, an exact positive `occurrences`, `old != new`, parsable selectors and fragments, no identity or requirement targets, a valid `position`.
-- **Checks**: only in the files that may carry them ([checks](#checks); none in this collection today); a non-empty list, each check one `absent` key with exactly `path`, `pattern` and `reason`, or one `present` key with `path` and `reason` and optionally `within` and `pattern`, all strings; `within` (on `present` only) non-empty and, like `path`, a valid op selector; `pattern` non-empty and a regular expression that compiles (lint prints Python's error); `reason` non-empty and not `TODO`; at least one `provenance.authored_against` content without `kind` or with `kind: security`, for deep lint to evaluate them on.
+- **Checks**: only in the files that may carry them ([checks](#checks); none in this collection today); a non-empty list, each check one `absent` key with exactly `path`, `pattern` and `reason`, or one `present` key with `path` and `reason` and optionally `within` and `pattern`, all strings; `within` (on `present` only) non-empty and, like `path`, a valid op selector; `pattern` non-empty and a regular expression that compiles (lint prints Python's error); `reason` non-empty and not `TODO`; at least one `provenance.authored_against` content without `kind` or with `kind: security`, for deep lint to evaluate them on; [`provenance.open_upstream`](#open_upstream), when present, a non-empty, distinct, ascending list of indexes of the file's checks, in a file with a security `upstream` entry.
 - **Comments**: no comment line, in the header or elsewhere, shaped like metadata ([Header](#header)).
 - **Layout**: key order (top-level, inside each `upstream` entry, inside each check and inside `provenance`) and the [multi-line value](#reading-multi-line-values) style.
 
-`make lint-deep` adds deep lint: for each file it extracts every git content in `provenance.authored_against` from a local git clone (`git archive`, nothing from the clone is run), expands it with Galaxy's macro expansion, and expects `applied`, an idempotent result, stable selectors, no op that reaches into requirements, and an unchanged parameter model. It then evaluates the file at each `upstream` entry's merge commit and expects the entry's `merge_state`, or `already_applied`. A file with [checks](#checks) also has them evaluated on those contents: each must fail on the security contents it was written for, and pass on the patched tool (also without its compat ops) and at each security upstream merge; a problem names the check by its index and the content, with what the check shows there: the text an `absent` check matches, what a `present` check finds where it should fail, or the element of `within` under which it finds nothing. Clones are found as `--repo OWNER/NAME=PATH`, or by repository name under `$TOOL_PATCHES_CLONES` (default `.clones/`):
+`make lint-deep` adds deep lint: for each file it extracts every git content in `provenance.authored_against` from a local git clone (`git archive`, nothing from the clone is run), expands it with Galaxy's macro expansion, and expects `applied`, an idempotent result, stable selectors, no op that reaches into requirements, and an unchanged parameter model. It then evaluates the file at each `upstream` entry's merge commit and expects the entry's `merge_state`, or `already_applied`. A file with [checks](#checks) also has them evaluated on those contents: each must fail on the security contents it was written for, and pass on the patched tool (also without its compat ops) and at each security upstream merge, or fail there when `provenance.open_upstream` lists it; a problem names the check by its index and the content, with what the check shows there: the text an `absent` check matches, what a `present` check finds where it should fail, or the element of `within` under which it finds nothing. Clones are found as `--repo OWNER/NAME=PATH`, or by repository name under `$TOOL_PATCHES_CLONES` (default `.clones/`):
 
 ```sh
 git clone --bare https://github.com/galaxyproject/tools-iuc.git .clones/tools-iuc

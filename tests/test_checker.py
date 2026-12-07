@@ -421,6 +421,59 @@ class ChecksLintTest(unittest.TestCase):
         data["provenance"]["authored_against"] = [authored()]
         self.assertChecksClean(data)
 
+    # ---- provenance.open_upstream ----
+
+    def open_problems(self, data):
+        return [e for e in checker.lint_patch(data) if "open_upstream" in e]
+
+    def with_open(self, listed, ups=None):
+        """A security file with two checks, an upstream entry (or ups), and open_upstream listing listed."""
+        return security(
+            check(),
+            check(pattern="ln -s"),
+            upstream=[upstream()] if ups is None else list(ups),
+            provenance={"authored_against": [authored()], "open_upstream": listed},
+        )
+
+    def test_open_upstream_clean(self):
+        for listed in ([0], [1], [0, 1]):
+            self.assertEqual(self.open_problems(self.with_open(listed)), [], listed)
+        self.assertEqual(self.open_problems(self.with_open([0], ups=(upstream(kind="security"),))), [])
+
+    def test_open_upstream_is_a_list_of_indexes(self):
+        for listed in ([], 0, "0", [True], ["0"], None):
+            self.assertEqual(
+                self.open_problems(self.with_open(listed)),
+                ["provenance.open_upstream must be a non-empty list of check indexes"],
+                listed,
+            )
+
+    def test_open_upstream_distinct_and_ascending(self):
+        for listed in ([1, 0], [0, 0]):
+            self.assertIn(
+                "provenance.open_upstream: indexes must be distinct and in ascending order",
+                self.open_problems(self.with_open(listed)),
+            )
+
+    def test_open_upstream_in_range(self):
+        self.assertEqual(
+            self.open_problems(self.with_open([0, 2])), ["provenance.open_upstream: no check 2 (the file has 2)"]
+        )
+        self.assertIn(
+            "provenance.open_upstream: no check -1 (the file has 2)", self.open_problems(self.with_open([-1]))
+        )
+
+    def test_open_upstream_only_with_checks(self):
+        data = patch(upstream=[upstream()], provenance={"authored_against": [authored()], "open_upstream": [0]})
+        self.assertEqual(self.open_problems(data), ["provenance.open_upstream is only for a file with checks"])
+
+    def test_open_upstream_needs_a_security_upstream_entry(self):
+        message = "provenance.open_upstream needs an upstream entry without kind or with kind: security"
+        for ups in ((), (upstream(kind="compat"),)):
+            errs = self.open_problems(self.with_open([0], ups=ups))
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn(message, errs[0])
+
     def test_reason(self):
         for reason in ("", " ", "TODO"):
             self.assertCheckProblem(security(check(reason=reason)), "check 0: reason must be a non-empty string")
@@ -756,6 +809,21 @@ class LayoutTest(unittest.TestCase):
         multi = security(check(reason="One sentence\nover two lines."))
         self.assertIn("    reason: |-\n      One sentence\n      over two lines.\n", patch_yaml.dump(multi))
 
+    def test_open_upstream_layout(self):
+        data = security(
+            check(), upstream=[upstream()], provenance={"open_upstream": [0], "authored_against": [authored()]}
+        )
+        text = patch_yaml.dump(data)
+        self.assertEqual(patch_yaml.layout_problems(text), [])
+        self.assertTrue(text.endswith("    path: tools/t/t.xml\n  open_upstream:\n  - 0\n"), text)
+        block = f"  authored_against:\n  - repo: example/tools\n    commit: {SHA}\n    path: tools/t/t.xml\n"
+        swapped = text.replace(block, "").replace("  - 0\n", "  - 0\n" + block)
+        self.assertEqual(checker.yaml.safe_load(swapped), data)
+        self.assertEqual(
+            patch_yaml.layout_problems(swapped),
+            ["provenance: keys must be in the order ['authored_against', 'open_upstream']"],
+        )
+
     def test_present_check_layout(self):
         body = {"reason": "The sample name has no validator.", "path": "validator", "within": ".//param[@type='text']"}
         data = security({"present": body})
@@ -1001,6 +1069,57 @@ class DeepLintTest(unittest.TestCase):
         self.assertEqual(errs, [f"{where}: check 0 doesn't find its guard in the merged content"])
         errs, _ = self.deep(self.guarded(present("inputs/param/validator", r"^\^\[[^\]]*\][+*]\$$"), ups=[lax]))
         self.assertEqual(errs, [])
+
+    # ---- provenance.open_upstream ----
+
+    def opened(self, data, *listed):
+        data["provenance"]["open_upstream"] = list(listed)
+        return data
+
+    def test_open_upstream_check_fails_at_the_merge(self):
+        # "other" reads $input unquoted: the merge leaves check 0's hole open, and closes check 1's ("ln -s")
+        other = upstream(merge_commit=self.commits["other"], merge_state="applied")
+        checks = (check(), check(pattern=r"ln -s \$input\b"))
+        where = f"example/tools#7 merge {self.commits['other'][:11]} (tools/t/t.xml)"
+        errs, _ = self.deep(self.checked(*checks, ups=[other]))
+        self.assertEqual(errs, [f"{where}: check 0 matches the merged content: '$input'"])
+        errs, _ = self.deep(self.opened(self.checked(*checks, ups=[other]), 0))
+        self.assertEqual(errs, [])
+        errs, _ = self.deep(self.opened(self.checked(*checks, ups=[other]), 0, 1))
+        self.assertEqual(
+            errs,
+            [
+                f"{where}: check 1 isn't open upstream any more (it doesn't match the merged content): drop it from"
+                " open_upstream"
+            ],
+        )
+
+    def test_open_upstream_check_still_proved_on_authored_and_patched(self):
+        other = upstream(merge_commit=self.commits["other"], merge_state="applied")
+        errs, _ = self.deep(self.opened(self.checked(check(pattern=r"\$input\b"), ups=[other]), 0))
+        self.assertEqual(
+            errs,
+            [f"example/tools {self.commits['pre'][:11]} (tools/t/t.xml): check 0 matches the patched tool: '$input'"],
+        )
+        errs, _ = self.deep(self.opened(self.checked(check(pattern="nothing here"), ups=[other]), 0))
+        self.assertIn("check 0 doesn't match the content the file was written for", errs[0])
+
+    def test_open_upstream_present_check(self):
+        # the lax upstream validator leaves the hole open; the guarded merge closes it
+        check_v = present("inputs/param/validator", V_PATTERN)
+        lax = upstream(merge_commit=self.commits["lax"], merge_state="mismatch")
+        errs, _ = self.deep(self.opened(self.guarded(check_v, ups=[lax]), 0))
+        self.assertEqual(errs, [])
+        fixed = upstream(merge_commit=self.commits["guarded"])
+        errs, _ = self.deep(self.opened(self.guarded(check_v, ups=[fixed]), 0))
+        where = f"example/tools#7 merge {self.commits['guarded'][:11]} (tools/v/v.xml)"
+        self.assertEqual(
+            errs,
+            [
+                f"{where}: check 0 isn't open upstream any more (it finds its guard in the merged content): drop it"
+                " from open_upstream"
+            ],
+        )
 
     def test_present_check_without_compat_ops(self):
         # a mixed file whose compat op adds the guard: the check passes only because the compat op ran
