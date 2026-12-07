@@ -32,6 +32,7 @@ BASE = {
     "upstream": [],
     "reproducibility": "identical",
     "reproducibility_doc": "Jobs write the same bytes. Other jobs are unchanged.",
+    "reproducibility_reason": "A copy holds the same bytes as the link.",
     "ops": [{"replace_text": {"path": "command", "old": "ln -s", "new": "cp", "occurrences": 1}}],
     "provenance": {
         "authored_against": [{"repo": "example/tools", "commit": SHA, "path": "tools/t/t.xml"}],
@@ -214,6 +215,99 @@ class StaticLintTest(unittest.TestCase):
     def test_authored_against_kind_values(self):
         self.assertProblem(mixed([authored(kind="mixed")]), "provenance.authored_against 0: kind must be one of")
         self.assertProblem(mixed([authored(kind="python2to3")]), "the file has no python2to3 ops")
+
+
+# Galaxy's rule, which its lenient loading dropped (checker.reason_below_proposal): a level below the static proposal
+# needs a reproducibility_reason. This collection lints compat files only, which are identical, below every proposal;
+# the other kinds are tested on the rule itself.
+BELOW = "reproducibility below the proposed 'unusual_inputs' needs reproducibility_reason"
+COMMAND_OP = {"replace_text": {"path": "command", "old": "ln -s", "new": "cp", "occurrences": 1}}
+VALIDATOR_OP = {
+    "add_element": {
+        "parent": ".//param[@name='x']",
+        "new": '<validator type="regex">[a-z]+\\Z</validator>',
+        "position": "last",
+        "occurrences": 1,
+    }
+}
+
+
+class ReasonBelowProposalTest(unittest.TestCase):
+    def test_compat_file_below_the_proposal_needs_a_reason(self):
+        self.assertIn(BELOW, checker.lint_patch(patch(reproducibility_reason=None)))
+        self.assertEqual(checker.lint_patch(patch()), [])
+
+    def test_level_at_or_above_the_proposal_needs_no_reason(self):
+        for level in ("unusual_inputs", "ordinary_inputs"):
+            self.assertIsNone(
+                checker.reason_below_proposal(security(reproducibility=level, reproducibility_reason=None))
+            )
+        data = security(reproducibility="rejects_inputs", reproducibility_reason=None)
+        self.assertEqual(checker.reason_below_proposal(data), BELOW)
+        self.assertIsNone(checker.reason_below_proposal(dict(data, reproducibility_reason="Only bad names fail.")))
+        self.assertIsNone(checker.reason_below_proposal(dict(data, ops=[VALIDATOR_OP])))
+
+    def test_python2to3_file_is_exempt(self):
+        self.assertIsNone(checker.reason_below_proposal(patch(kind="python2to3", reproducibility_reason=None)))
+
+    def test_mixed_file_governs_only_its_security_ops(self):
+        ops = [dict(kind="security", **VALIDATOR_OP), dict(kind="compat", **COMMAND_OP)]
+        data = patch(kind="mixed", ops=ops, reproducibility="rejects_inputs", reproducibility_reason=None)
+        self.assertIsNone(checker.reason_below_proposal(data))
+        ops = [dict(kind="security", **COMMAND_OP), dict(kind="compat", **VALIDATOR_OP)]
+        self.assertEqual(checker.reason_below_proposal(dict(data, ops=ops)), BELOW)
+
+    def test_mixed_file_without_security_ops_governs_all_its_ops(self):
+        ops = [dict(kind="python2to3", **COMMAND_OP), dict(kind="compat", **VALIDATOR_OP)]
+        data = patch(kind="mixed", ops=ops, reproducibility_reason=None)
+        self.assertEqual(checker.reason_below_proposal(data), BELOW)
+
+    def test_galaxy_proposal(self):
+        def op(kind, **body):
+            return {kind: {"occurrences": 1, **body}}
+
+        cases = [
+            (COMMAND_OP, "unusual_inputs"),
+            (VALIDATOR_OP, "rejects_inputs"),
+            # the selector's last step, predicates stripped, and each fragment's root tag; structural tags don't count
+            (
+                op("replace_text", path=".//param[@name='x']/validator[@type='regex']", old="a", new="b"),
+                "rejects_inputs",
+            ),
+            (op("replace_text", path=".//conditional/when/param/sanitizer/valid", old="a", new="b"), "unusual_inputs"),
+            (
+                op("add_element", parent=".//sanitizer/valid", new='<remove value="x"/>', position="last"),
+                "unusual_inputs",
+            ),
+            # a fragment's root tag only: a param holding a validator is an ordinary change
+            (
+                op(
+                    "replace_element",
+                    path=".//param[@name='x']",
+                    old='<param name="x"/>',
+                    new='<param name="x"><validator type="regex">a</validator></param>',
+                ),
+                "ordinary_inputs",
+            ),
+            (op("replace_text", path=".//requirements/requirement", old="1", new="2"), "ordinary_inputs"),
+            (
+                op(
+                    "add_element",
+                    parent=".",
+                    new="<requirements><container>x</container></requirements>",
+                    position="last",
+                ),
+                "ordinary_inputs",
+            ),
+            (op("replace_text", path="help", old="a", new="b"), "ordinary_inputs"),
+        ]
+        for o, level in cases:
+            self.assertEqual(checker.galaxy_propose_level([o]), level, o)
+        self.assertEqual(checker.galaxy_propose_level([VALIDATOR_OP, COMMAND_OP]), "unusual_inputs")
+
+    def test_ops_other_rules_refuse_are_not_judged(self):
+        data = patch(reproducibility_reason=None, ops=[{"replace_text": dict(COMMAND_OP["replace_text"], path="{")}])
+        self.assertNotIn(BELOW, checker.lint_patch(data))
 
 
 class ChecksLintTest(unittest.TestCase):

@@ -469,6 +469,107 @@ def _lint_op(i, op):
     return errs
 
 
+# ---- reproducibility_reason below the proposed level ---------------------------------------
+# Galaxy's rule "reproducibility below the proposed level needs reproducibility_reason", which Galaxy enforced when it
+# loaded a file (PatchFile._check_ops_fields in lib/galaxy/tool_util/patches/model.py) until its lenient loading on
+# galaxyproject/galaxy#25233 (af8296f0c45) dropped it. Lint carries it now, ported as Galaxy wrote it: propose_level,
+# _op_tags, op_touches_requirements, policy_governs and policy_ops from model.py, parse_fragment, selector_tag and
+# selects_root from xmlutil.py. The proposal never is identical, so every compat file here needs a reason.
+_GALAXY_STRUCTURAL_TAGS = frozenset({"tool", "inputs", "section", "conditional", "when", "repeat"})
+_GALAXY_VALIDATOR_TAGS = frozenset({"validator", "param"})
+_GALAXY_UNUSUAL_TAGS = frozenset(
+    {"sanitizer", "valid", "mapping", "add", "remove", "command", "configfile", "configfiles"}
+)
+_GALAXY_REQUIREMENT_TAGS = frozenset({"requirements", "requirement", "container"})
+_GALAXY_FRAGMENT_PARSER = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
+_GALAXY_PREDICATE = re.compile(r"\[[^\]]*\]")
+_GALAXY_REQUIREMENT_SELECTOR = re.compile(r"requirement|container")
+_GALAXY_ROOT_SELF = re.compile(r"^\.?(\[[^\]]*\])*$")
+
+
+def _galaxy_parse_fragment(text):
+    return etree.fromstring(text.strip().encode("utf-8"), parser=_GALAXY_FRAGMENT_PARSER)
+
+
+def _galaxy_selector_tag(path):
+    """Tag of the last ElementPath step with predicates stripped; None for the root."""
+    if _GALAXY_ROOT_SELF.match(path.strip()):
+        return None
+    last = _GALAXY_PREDICATE.sub("", path).rstrip("/").split("/")[-1]
+    return last or None
+
+
+def _galaxy_op_parts(op):
+    """(selector, fragments) of an op, as Galaxy's op bodies give them."""
+    kind, body = engine.unpack(op)
+    selector = body["parent"] if kind == "add_element" else body["path"]
+    if not isinstance(selector, str) or _lint_selector("op", selector):
+        raise ValueError(f"invalid selector {selector!r}")  # Galaxy refuses the file before it proposes a level
+    if kind == "add_element":
+        return selector, [body["new"]]
+    if kind == "replace_element":
+        return selector, [body["old"], body["new"]]
+    return selector, []
+
+
+def _galaxy_op_touches_requirements(selector, fragments):
+    if _GALAXY_REQUIREMENT_SELECTOR.search(selector):
+        return True
+    return any(
+        isinstance(e.tag, str) and e.tag in _GALAXY_REQUIREMENT_TAGS
+        for f in fragments
+        for e in _galaxy_parse_fragment(f).iter()
+    )
+
+
+def _galaxy_op_tags(selector, fragments):
+    tags = {_galaxy_selector_tag(selector)} | {str(_galaxy_parse_fragment(f).tag) for f in fragments}
+    return {t for t in tags if t is not None} - _GALAXY_STRUCTURAL_TAGS
+
+
+def galaxy_propose_level(ops):
+    """Galaxy's proposal for ops: the lowest level their targets allow; never identical."""
+    unusual = False
+    for op in ops:
+        selector, fragments = _galaxy_op_parts(op)
+        tags = _galaxy_op_tags(selector, fragments)
+        if _galaxy_op_touches_requirements(selector, fragments):
+            return "ordinary_inputs"
+        if "validator" in tags and tags <= _GALAXY_VALIDATOR_TAGS:
+            continue
+        if tags & _GALAXY_UNUSUAL_TAGS:
+            unusual = True
+        else:
+            return "ordinary_inputs"
+    return "unusual_inputs" if unusual else "rejects_inputs"
+
+
+def policy_ops(data):
+    """The ops reproducibility describes: all of them, except in a mixed file with security ops, only those."""
+    ops = data["ops"]
+    if data.get("kind") != spec.MIXED:
+        return ops
+    kinds = [op.get("kind") for op in ops]
+    return [op for op, k in zip(ops, kinds) if k == spec.SECURITY or spec.SECURITY not in kinds]
+
+
+def reason_below_proposal(data):
+    """The error for a file whose level is below Galaxy's proposal without a reproducibility_reason, else None.
+
+    python2to3 files are identical by construction, so they are exempt. A file whose ops other rules refuse isn't
+    judged. This collection lints compat files only; the rule is Galaxy's, for every kind."""
+    level = data.get("reproducibility")
+    if data.get("kind") == spec.PYTHON2TO3 or level not in spec.LEVELS or data.get("reproducibility_reason"):
+        return None
+    try:
+        proposed = galaxy_propose_level(policy_ops(data))
+    except (engine.OpError, etree.XMLSyntaxError, AttributeError, KeyError, TypeError, ValueError):
+        return None
+    if spec.LEVELS.index(level) < spec.LEVELS.index(proposed):
+        return f"reproducibility below the proposed {proposed!r} needs reproducibility_reason"
+    return None
+
+
 def lint_patch(data):
     """Static checks of one patch file's data; a list of error strings."""
     if not isinstance(data, dict):
@@ -489,6 +590,10 @@ def lint_patch(data):
     for k in ("reproducibility_doc", "reproducibility_reason"):
         if k in data and (not isinstance(data[k], str) or data[k].strip() in ("", "TODO")):
             errs.append(f"{k} must be a non-empty string")
+    if isinstance(data.get("ops"), list) and data["ops"]:
+        below = reason_below_proposal(data)
+        if below:
+            errs.append(below)
     if "param_model" in data and data["param_model"] != "unknown":
         errs.append("param_model may only be 'unknown'")
     ops = data.get("ops")

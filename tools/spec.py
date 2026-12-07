@@ -7,8 +7,9 @@ COMPAT = "compat"
 COLLECTION_KINDS = (COMPAT,)
 SECURITY = "security"
 MIXED = "mixed"
+PYTHON2TO3 = "python2to3"
 # The kinds of ops, in the order a mixed file's units apply, each on the result of the ones before.
-UNIT_ORDER = ("python2to3", SECURITY, COMPAT)
+UNIT_ORDER = (PYTHON2TO3, SECURITY, COMPAT)
 
 LEVELS = ("identical", "rejects_inputs", "unusual_inputs", "ordinary_inputs")
 
