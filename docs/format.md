@@ -63,6 +63,15 @@ Everything a tool reads is a field: the contents a file was written for are in [
 
 Unknown keys are rejected. Files list the fields in this order (`spec.TOP_LEVEL_ORDER`), and lint reports a file that doesn't.
 
+<a id="adding-fields"></a>
+**Adding a field.** Lint rejects keys it doesn't know; Galaxy is moving to load files strictly only where a mistake would change what it applies, with lenient loading on [galaxyproject/galaxy#25233](https://github.com/galaxyproject/galaxy/pull/25233):
+
+- **Strict:** the ops, `checks`, the file's `kind`, and the values of the fields that gate a patch (`needed_from`, `reproducibility`). A file with an invalid one is skipped.
+- **Lenient:** an unknown key at the top level or inside an `upstream`, `galaxy_change` or `advisory` entry is ignored with a warning, and an unknown value of a metadata enumeration (such as an advisory's `action`) falls back with a warning.
+- **Lint only:** rules about how a file is written, such as `reproducibility_reason` against the level, the `galaxy_change` rules and the shape of `upstream` entries, are this collection's lint and not Galaxy's.
+
+So **a new field that restricts when a patch applies goes inside `ops` or `checks`, where Galaxy is strict, or comes with a format change**: as a new top-level or entry key, a Galaxy that doesn't know it would ignore it and apply the patch anyway. Plain metadata, which no Galaxy decision reads, can be added freely (to `tools/spec.py` as well, for lint).
+
 | Field | Type | Required | Rules |
 |---|---|---|---|
 | `format_version` | int | yes | `1` |
