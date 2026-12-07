@@ -61,9 +61,21 @@ make lint
 6. **Run `make lint` and `make lint-deep`**. Deep lint needs a clone of each content repository your files name ([docs/format.md](docs/format.md#lint)); both end with `N files, 0 with problems`.
 7. **Update the table** in [docs/compat.md](docs/compat.md#the-patches), and the notes under it when a new Galaxy change is involved.
 
+<a id="write-a-check"></a>
+## Write a check (security files, forthcoming)
+
+A security file will also carry [`checks`](docs/format.md#checks): patterns that must be absent from the tool Galaxy loads, so Galaxy can tell whether the hole is closed whichever collection, edit or upstream fix closed it. This collection holds no security files yet, and Galaxy doesn't accept the field yet; this is how a check will be written.
+
+1. **Pick the element the op edits**, usually the `command` or a `configfiles/configfile`, and use the op's `path` as the check's `path`.
+2. **Write a pattern that matches the vulnerable construct and not the fix.** Anchor it so the fix's own text can't trip it: when the fix keeps the vulnerable text and wraps it (an identifier passed through `.replace(`, a value inside quotes), exclude the wrapping with a negative lookahead or lookbehind. For Galaxy's test tool `identifier_single_unsanitized`, `\$\{?input1\.element_identifier\}?(?!\.replace\()` matches the unsanitized `$input1.element_identifier` and skips `$input1.element_identifier.replace(".", "_")`.
+3. **Write one `reason` sentence** describing the exposure, as an admin should read it ("The input's element identifier reaches the shell unsanitized."), never how to exploit it.
+4. **Run `make lint-deep`.** It requires each check to match the content the file was written for, and to match neither the patched tool nor the content at a security `upstream` merge. A check that the upstream fix trips is wrong: narrow the pattern.
+
 ## Galaxy versions that read these files
 
 Galaxy accepts `provenance` and the upstream keys `dropped`, `variant` and `merge_state` from the open pull request [galaxyproject/galaxy#25233](https://github.com/galaxyproject/galaxy/pull/25233) (against release_25.1; its commit 2d3048884b7 adds them to Galaxy's patch file model), and Galaxy's later branches get them by merging forward. It isn't in a Galaxy release yet. An older Galaxy with tool patch support refuses a file with them as having unknown keys.
+
+No Galaxy accepts [`checks`](docs/format.md#checks) yet: Galaxy would skip a file with them, so none goes into `main` until Galaxy accepts the field.
 
 ## Tables of patches by kind
 

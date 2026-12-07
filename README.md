@@ -7,7 +7,7 @@ Tool patches for Galaxy: declarative patches for installed Galaxy tool versions.
 Each patch file has a `kind`, and Galaxy applies and reports each kind on its own. The collection holds compat patches today; the other kinds are coming.
 
 - **Compat** (`kind: compat`): keeps an older tool version working after a Galaxy release changed behaviour it relied on, with byte-identical job outputs. Gated on the Galaxy release series that made the change. The current patches restore tools that Galaxy 26.1 broke; [docs/compat.md](docs/compat.md) lists them.
-- **Security** (`kind: security`, forthcoming): backports a security fix, usually a merged upstream fix, to tool versions that are already installed, without changing their version strings. Each patch states how far it can change what a job does, and sites cap that with `tool_patch_reproducibility` (below).
+- **Security** (`kind: security`, forthcoming): backports a security fix, usually a merged upstream fix, to tool versions that are already installed, without changing their version strings. Each patch states how far it can change what a job does, and sites cap that with `tool_patch_reproducibility` (below). It will also carry [checks](docs/format.md#checks): patterns that must be absent from the loaded tool, so Galaxy can tell whether the hole is closed.
 - **python2to3** (`kind: python2to3`, forthcoming): rewrites the Python 2 code in an old tool's Cheetah templates as Python 3, proven to render the same, so Galaxy no longer has to convert it at run time and the template can be checked by static review.
 
 ## How Galaxy uses it
