@@ -75,7 +75,7 @@ Unknown keys are rejected. Files list the fields in this order (`spec.TOP_LEVEL_
 | `reproducibility_reason` | string | no | one sentence on why the outputs are unchanged; non-empty when present |
 | `param_model` | `unknown` | no | skips deep lint's parameter-model comparison; only for a tool whose parameter model can't be built |
 | `ops` | list | yes | non-empty; see [Ops](#ops) |
-| `checks` | list | no | security files only, so lint refuses it in this collection today; see [checks](#checks) |
+| `checks` | list | no | security files, and mixed files' security units, only; so lint refuses it in this collection today; see [checks](#checks) |
 | `provenance` | mapping | yes | the contents the file was written for; string keys only (Galaxy refuses others, such as an unquoted `on:`); see [provenance](#provenance) |
 
 <a id="needed_from"></a>
@@ -139,7 +139,7 @@ checks:
     reason: The input's element identifier reaches the shell unsanitized.
 ```
 
-This check is for Galaxy's test tool `identifier_single_unsanitized`. Its command, `echo 'identifier $input1.element_identifier' > 'output1';`, matches the pattern; the fixed command, which starts `#set $clean_identifier = $input1.element_identifier.replace(".", "_")` and echoes `$clean_identifier`, doesn't, because the negative lookahead skips the identifier that goes through `.replace(`.
+This check is for Galaxy's test tool `identifier_single_unsanitized`. Its command's first line, `echo 'identifier $input1.element_identifier' > 'output1';`, matches the pattern; the fixed command, which starts `#set $clean_identifier = $input1.element_identifier.replace(".", "_")` and echoes `$clean_identifier`, doesn't, because the negative lookahead skips the identifier that goes through `.replace(`.
 
 `checks` is a non-empty list. Each check is a mapping with one key, the check type, like an op; `absent` is the only type. Its body has exactly these keys, written in this order, all strings:
 
@@ -326,11 +326,11 @@ Two properties must hold wherever a file is `applied`; `checker.py check` and de
 - **Paths**: every file under `patches/` is a `.yml` key as in [Keys and paths](#keys-and-paths), with a path-safe version.
 - **Fields**: the [top-level fields](#top-level-fields), their types and order, `kind: compat`, `reproducibility: identical`, a quoted `needed_from`, well-formed `galaxy_change` and [`upstream`](#upstream) entries, and a [`provenance`](#provenance) with full commit shas.
 - **Ops**: exactly one op type with exactly its fields, an exact positive `occurrences`, `old != new`, parsable selectors and fragments, no identity or requirement targets, a valid `position`.
-- **Checks**: only in the files that may carry them ([checks](#checks); none in this collection today); a non-empty list, each check one `absent` key with exactly `path`, `pattern` and `reason`, all strings; `path` a valid op selector, `pattern` a regular expression that compiles (lint prints Python's error), `reason` non-empty and not `TODO`.
+- **Checks**: only in the files that may carry them ([checks](#checks); none in this collection today); a non-empty list, each check one `absent` key with exactly `path`, `pattern` and `reason`, all strings; `path` a valid op selector, `pattern` a regular expression that compiles (lint prints Python's error), `reason` non-empty and not `TODO`; at least one `provenance.authored_against` content without `kind` or with `kind: security`, for deep lint to evaluate them on.
 - **Comments**: no comment line, in the header or elsewhere, shaped like metadata ([Header](#header)).
 - **Layout**: key order (top-level, inside each `upstream` entry, inside each check and inside `provenance`) and the [multi-line value](#reading-multi-line-values) style.
 
-`make lint-deep` adds deep lint: for each file it extracts every git content in `provenance.authored_against` from a local git clone (`git archive`, nothing from the clone is run), expands it with Galaxy's macro expansion, and expects `applied`, an idempotent result, stable selectors, no op that reaches into requirements, and an unchanged parameter model. It then evaluates the file at each `upstream` entry's merge commit and expects the entry's `merge_state`, or `already_applied`. A file with [checks](#checks) also has them evaluated on those contents: each must match the security contents it was written for, and match neither the patched tool nor a security upstream merge; a problem names the check by its index, the content and the matched text. Clones are found as `--repo OWNER/NAME=PATH`, or by repository name under `$TOOL_PATCHES_CLONES` (default `.clones/`):
+`make lint-deep` adds deep lint: for each file it extracts every git content in `provenance.authored_against` from a local git clone (`git archive`, nothing from the clone is run), expands it with Galaxy's macro expansion, and expects `applied`, an idempotent result, stable selectors, no op that reaches into requirements, and an unchanged parameter model. It then evaluates the file at each `upstream` entry's merge commit and expects the entry's `merge_state`, or `already_applied`. A file with [checks](#checks) also has them evaluated on those contents: each must match the security contents it was written for, and match neither the patched tool nor a security upstream merge; a problem names the check by its index and the content and, when it matches, the matched text. Clones are found as `--repo OWNER/NAME=PATH`, or by repository name under `$TOOL_PATCHES_CLONES` (default `.clones/`):
 
 ```sh
 git clone --bare https://github.com/galaxyproject/tools-iuc.git .clones/tools-iuc

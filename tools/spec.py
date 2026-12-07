@@ -72,6 +72,9 @@ COLLECTION_KEYS = {"name", "version", "format_version", "digest"}
 # in this order: path (an ops selector), pattern (a Python regular expression, re.search) and reason.
 CHECK_TYPES = ("absent",)
 CHECK_ORDER = ("path", "pattern", "reason")
+# The authored_against contents and upstream entries a file's checks are evaluated on: those of the whole file (no
+# kind) and those of its security unit.
+CHECKED_KINDS = (None, SECURITY)
 
 # provenance: the collection's own metadata about a file (Galaxy doesn't validate it). authored_against lists the
 # contents the file was written for: in this collection, a git commit of a content repository with the tool's path

@@ -173,6 +173,14 @@ class StaticLintTest(unittest.TestCase):
     def test_authored_against_without_kind(self):
         self.assertClean(patch(provenance={"authored_against": [authored()]}))
 
+    # ---- op selectors ----
+
+    def test_op_selector(self):
+        op = BASE["ops"][0]["replace_text"]
+        for path in ("@name", "{", "{}", "{a", "command["):
+            data = patch(ops=[{"replace_text": {**op, "path": path}}])
+            self.assertProblem(data, f"op 0: invalid selector {path!r}")
+
     def test_authored_against_kind_only_in_mixed_file(self):
         self.assertProblem(
             patch(provenance={"authored_against": [authored(kind="compat")]}), "kind is only for a mixed file"
@@ -198,11 +206,6 @@ class ChecksLintTest(unittest.TestCase):
     def assertCheckProblem(self, data, fragment):
         errs = self.check_problems(data)
         self.assertTrue(any(fragment in e for e in errs), f"no problem containing {fragment!r} in {errs}")
-
-    def test_position_in_key_order(self):
-        order = spec.TOP_LEVEL_ORDER
-        self.assertEqual(order.index("checks"), order.index("ops") + 1)
-        self.assertEqual(order.index("provenance"), order.index("checks") + 1)
 
     def test_security_file_with_checks(self):
         self.assertChecksClean(security(check()))
@@ -251,8 +254,22 @@ class ChecksLintTest(unittest.TestCase):
             self.assertCheckProblem(security(check(path=path)), f"check 0: invalid selector {path!r}")
         self.assertCheckProblem(security(check(path="./@id")), "check 0: the selector targets a tool identity")
         self.assertCheckProblem(security(check(path="@name")), "check 0: invalid selector '@name'")
+        for path in ("{", "{}", "{a"):  # lxml refuses these tag names only on a tree with an element to compare
+            self.assertCheckProblem(security(check(path=path)), f"check 0: invalid selector {path!r}")
+        self.assertChecksClean(security(check(path="{urn:x}command")))
         for path in (".", "", "./command", "configfiles/configfile", "outputs/data[@name='out']/filter"):
             self.assertChecksClean(security(check(path=path)))
+
+    def test_needs_a_content_to_be_evaluated_on(self):
+        # a mixed file whose contents are all for its compat unit: its checks would be evaluated on nothing
+        data = mixed([authored(kind="compat")])
+        data["checks"] = [check()]
+        message = "checks need an authored_against content without kind or with kind: security to be evaluated on"
+        self.assertEqual(self.check_problems(data), [message])
+        data["provenance"]["authored_against"].append(authored(commit=SHA[::-1], kind="security"))
+        self.assertChecksClean(data)
+        data["provenance"]["authored_against"] = [authored()]
+        self.assertChecksClean(data)
 
     def test_reason(self):
         for reason in ("", " ", "TODO"):
@@ -285,7 +302,7 @@ class CheckEvaluationTest(unittest.TestCase):
         self.assertEqual(self.hits(SANITIZED, IDENTIFIER_CHECK), [])
 
     def test_any_matched_element(self):
-        xml = "<tool><configfiles><configfile>safe</configfile><configfile>rm -rf $x</configfile></configfiles></tool>"
+        xml = "<tool><configfiles><configfile>safe</configfile><configfile>cat $x</configfile></configfiles></tool>"
         found = check(path="configfiles/configfile", pattern=r"\$x\b")
         self.assertEqual(self.hits(xml, found), ["$x"])
         self.assertEqual(self.hits(xml, check(path="configfiles/configfile", pattern="unsafe")), [])
@@ -452,7 +469,7 @@ class LayoutTest(unittest.TestCase):
         self.assertTrue(any("authored_against 0: keys" in e for e in patch_yaml.layout_problems(swapped)))
 
     def test_checks_layout(self):
-        reason = "The input's element identifier reaches the shell unsanitized, " + "so a crafted name runs. " * 8
+        reason = "The input's element identifier reaches the shell unsanitized in every output it names. " * 3
         body = {"reason": reason.strip(), "pattern": IDENTIFIER_CHECK["absent"]["pattern"], "path": "command"}
         data = security({"absent": body})
         data = {k: data[k] for k in ("provenance", "checks", *[k for k in data if k not in ("provenance", "checks")])}

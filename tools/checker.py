@@ -110,6 +110,15 @@ def checks_allowed(data):
     return data.get("kind") == spec.MIXED and bool(unit_ops(data, spec.SECURITY))
 
 
+def checked_contents(data):
+    """The provenance.authored_against entries a file's checks are evaluated on (spec.CHECKED_KINDS)."""
+    prov = data.get("provenance")
+    authored = prov.get("authored_against") if isinstance(prov, dict) else None
+    if not isinstance(authored, list):
+        return []
+    return [a for a in authored if isinstance(a, dict) and a.get("kind") in spec.CHECKED_KINDS]
+
+
 def check_failures(data, root):
     """(index, matched text) of each of the file's checks that fails on root (docs/format.md#checks)."""
     return [
@@ -346,15 +355,16 @@ def _lint_provenance(prov, data):
 
 def _lint_selector(where, target):
     """A selector string (an op's path or parent, a check's path): not a tool identity attribute, and parsable by
-    lxml's ElementPath; . or an empty string is the tool root."""
+    lxml's ElementPath; . or an empty string is the tool root. It is tried on a tool with a child, since lxml checks
+    some tag names (such as "{") only when there is an element to compare them with."""
     errs = []
     attrs = "|".join(spec.FORBIDDEN_ROOT_ATTRS)
     if re.search(rf"(^|/)\.?/?@({attrs})\b", target):
         errs.append(f"{where}: the selector targets a tool identity attribute")
     try:
         if target not in (".", ""):
-            etree.Element("tool").findall(target)
-    except (SyntaxError, KeyError) as e:
+            etree.fromstring("<tool><x/></tool>").findall(target)
+    except (SyntaxError, KeyError, ValueError) as e:
         errs.append(f"{where}: invalid selector {target!r}: {e}")
     return errs
 
@@ -372,6 +382,8 @@ def _lint_checks(data):
     if not isinstance(checks, list) or not checks:
         return ["checks must be a non-empty list"]
     errs = []
+    if isinstance(data.get("provenance"), dict) and not checked_contents(data):
+        errs.append("checks need an authored_against content without kind or with kind: security to be evaluated on")
     for i, check in enumerate(checks):
         where = f"check {i}"
         try:
@@ -423,9 +435,9 @@ def _lint_op(i, op):
         errs.append(f"op {i}: old == new")
     if kind == "replace_element" and target in (".", ""):
         errs.append(f"op {i}: replace_element on the tool root is forbidden")
-    errs += _lint_selector(f"op {i}", target)
     if re.search(r"requirement|container", target):
         errs.append(f"op {i}: compat ops can't touch requirements")
+    errs += _lint_selector(f"op {i}", target)
     if kind == "add_element":
         pos = body["position"]
         if pos not in ("first", "last") and not re.fullmatch(r"(before|after):\S.*", str(pos)):
@@ -612,7 +624,7 @@ def deep_lint(data, contents, record=None):
         problem = _check_applied(where, r)
         if problem:
             errs.append(problem)
-        if data.get("checks") and kind in CHECKED_KINDS:
+        if data.get("checks") and kind in spec.CHECKED_KINDS:
             errs += checks_authored_problems(where, data, root)
     for u in data.get("upstream") or []:
         want = u.get("merge_state", engine.ALREADY_APPLIED)
@@ -633,14 +645,9 @@ def deep_lint(data, contents, record=None):
                 record.append(_evaluation(upstream, contents, u["repo"], u["merge_commit"], path, want, r, kind))
             if r["state"] != want:
                 errs.append(f"{where}: {r['state']}, expected {want}")
-            if data.get("checks") and u.get("kind") in CHECKED_KINDS:
+            if data.get("checks") and u.get("kind") in spec.CHECKED_KINDS:
                 errs += checks_merge_problems(where, data, root)
     return errs
-
-
-# The contents and upstream entries a file's checks are evaluated on: those of the whole file (no kind) and those of
-# its security unit.
-CHECKED_KINDS = (None, spec.SECURITY)
 
 
 def checks_authored_problems(where, data, root):
