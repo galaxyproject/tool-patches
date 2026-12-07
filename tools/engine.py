@@ -3,9 +3,12 @@
 The rules are the ones Galaxy's patch engine follows (docs/format.md#how-a-file-is-evaluated): each op is classified
 as POST (already fixed), PRE (ready to apply) or NEITHER; all POST is already_applied, all PRE is applied (atomically),
 anything else is a mismatch. Compat ops whose needed_from is above the running Galaxy series are skipped.
+
+A file's checks (docs/format.md#checks) are evaluated on the tool Galaxy finally loads, separately from its ops.
 """
 
 import copy
+import re
 
 from lxml import etree
 
@@ -187,6 +190,25 @@ def touches_requirements(root, op):
 def selector_counts(root, ops):
     """Node count matched by each op's path/parent."""
     return [len(find(root, unpack(op)[1].get("path", unpack(op)[1].get("parent")))) for op in ops]
+
+
+def unpack_check(check):
+    """(check type, body) of one entry of a file's checks."""
+    if not isinstance(check, dict) or len(check) != 1:
+        raise OpError(f"a check must be a single check-type key: {check!r}")
+    ((kind, body),) = check.items()
+    if kind not in spec.CHECK_TYPES:
+        raise OpError(f"unknown check {kind}")
+    return kind, body
+
+
+def check_hits(root, check):
+    """What an absent check finds on root: for each element its path matches, in document order, the first match of
+    its pattern in the element's own text (lxml .text, as replace_text reads it; no text reads as ""). The check fails
+    when this is non-empty, and passes otherwise, including when the path matches no element."""
+    _, body = unpack_check(check)
+    pattern = re.compile(body["pattern"])
+    return [m.group(0) for e in find(root, body["path"]) if (m := pattern.search(e.text or ""))]
 
 
 def _series(s):

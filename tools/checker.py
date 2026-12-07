@@ -88,6 +88,35 @@ def unit_root(data, root, kind, galaxy_series=None):
     return root
 
 
+def loaded_root(data, root, galaxy_series=None):
+    """The tool Galaxy loads from root with every unit of the file applied where it applies: a mixed file's units in
+    spec.UNIT_ORDER, each on the result of the ones before; another file's ops as one unit. root itself when nothing
+    applies."""
+    kinds = spec.UNIT_ORDER if data.get("kind") == spec.MIXED else (None,)
+    for kind in kinds:
+        ops = data["ops"] if kind is None else unit_ops(data, kind)
+        if ops:
+            _, _, patched = engine.apply(root, ops, data.get("needed_from"), galaxy_series)
+            root = root if patched is None else patched
+    return root
+
+
+def checks_allowed(data):
+    """True for the files that may carry checks: a security file with ops, or a mixed file with security ops."""
+    if not isinstance(data.get("ops"), list) or not data["ops"]:
+        return False
+    if data.get("kind") == spec.SECURITY:
+        return True
+    return data.get("kind") == spec.MIXED and bool(unit_ops(data, spec.SECURITY))
+
+
+def check_failures(data, root):
+    """(index, matched text) of each of the file's checks that fails on root (docs/format.md#checks)."""
+    return [
+        (i, hits[0]) for i, check in enumerate(data.get("checks") or []) if (hits := engine.check_hits(root, check))
+    ]
+
+
 def evaluate_file(data, root, tool_path=None, galaxy_series=None, with_model=True, kind=None):
     """Evaluate a patch file on an expanded tool root: state, per-op states, and on applied content whether apply is
     idempotent, the selectors match the same node counts afterwards and the parameter model is unchanged. With kind,
@@ -315,6 +344,58 @@ def _lint_provenance(prov, data):
     return errs
 
 
+def _lint_selector(where, target):
+    """A selector string (an op's path or parent, a check's path): not a tool identity attribute, and parsable by
+    lxml's ElementPath; . or an empty string is the tool root."""
+    errs = []
+    attrs = "|".join(spec.FORBIDDEN_ROOT_ATTRS)
+    if re.search(rf"(^|/)\.?/?@({attrs})\b", target):
+        errs.append(f"{where}: the selector targets a tool identity attribute")
+    try:
+        if target not in (".", ""):
+            etree.Element("tool").findall(target)
+    except (SyntaxError, KeyError) as e:
+        errs.append(f"{where}: invalid selector {target!r}: {e}")
+    return errs
+
+
+def _lint_checks(data):
+    """The checks list (docs/format.md#checks): its shape, and the files that may carry it."""
+    checks = data["checks"]
+    if not checks_allowed(data):
+        kind = data.get("kind")
+        what = {spec.SECURITY: "a security file without ops", spec.MIXED: "a mixed file without security ops"}
+        return [
+            "checks: only a security file with ops, or a mixed file with security ops, may carry checks; this is"
+            f" {what.get(kind, f'a {kind} file')}"
+        ]
+    if not isinstance(checks, list) or not checks:
+        return ["checks must be a non-empty list"]
+    errs = []
+    for i, check in enumerate(checks):
+        where = f"check {i}"
+        try:
+            kind, body = engine.unpack_check(check)
+        except engine.OpError as e:
+            errs.append(f"{where}: {e}; the check types are {list(spec.CHECK_TYPES)}")
+            continue
+        if not isinstance(body, dict) or set(body) != set(spec.CHECK_ORDER):
+            errs.append(f"{where} {kind}: fields must be {list(spec.CHECK_ORDER)}")
+            continue
+        bad = [k for k in spec.CHECK_ORDER if not isinstance(body[k], str)]
+        errs += [f"{where}: {k} must be a string" for k in bad]
+        if "path" not in bad:
+            errs += _lint_selector(where, body["path"])
+        if "pattern" not in bad:
+            try:
+                re.compile(body["pattern"])
+            except re.error as e:
+                errs.append(f"{where}: pattern doesn't compile: {e}")
+        if "reason" not in bad and body["reason"].strip() in ("", "TODO"):
+            errs.append(f"{where}: reason must be a non-empty string")
+    return errs
+
+
 def _lint_op(i, op):
     errs = []
     try:
@@ -342,16 +423,9 @@ def _lint_op(i, op):
         errs.append(f"op {i}: old == new")
     if kind == "replace_element" and target in (".", ""):
         errs.append(f"op {i}: replace_element on the tool root is forbidden")
-    attrs = "|".join(spec.FORBIDDEN_ROOT_ATTRS)
-    if re.search(rf"(^|/)\.?/?@({attrs})\b", target):
-        errs.append(f"op {i}: the selector targets a tool identity attribute")
+    errs += _lint_selector(f"op {i}", target)
     if re.search(r"requirement|container", target):
         errs.append(f"op {i}: compat ops can't touch requirements")
-    try:
-        if target not in (".", ""):
-            etree.Element("tool").findall(target)
-    except SyntaxError as e:
-        errs.append(f"op {i}: invalid selector {target!r}: {e}")
     if kind == "add_element":
         pos = body["position"]
         if pos not in ("first", "last") and not re.fullmatch(r"(before|after):\S.*", str(pos)):
@@ -399,6 +473,8 @@ def lint_patch(data):
     elif isinstance(ops, list):
         for i, op in enumerate(ops):
             errs += _lint_op(i, op)
+    if "checks" in data:
+        errs += _lint_checks(data)
     if "provenance" in data:
         errs += _lint_provenance(data["provenance"], data)
     return errs
@@ -514,8 +590,9 @@ def _check_applied(where, r):
 def deep_lint(data, contents, record=None):
     """Evaluate a file on each content in provenance.authored_against (applied, idempotent, stable selectors, the same
     parameter model; for that kind's unit when the entry has a kind) and at each upstream entry's merge (its
-    merge_state, default already_applied; for the entry's kind's unit in a mixed file). When record is a list, each
-    evaluation is appended to it (see lint --report)."""
+    merge_state, default already_applied; for the entry's kind's unit in a mixed file). A file's checks are evaluated
+    on the security contents (checks_authored_problems) and at the security upstream merges (checks_merge_problems).
+    When record is a list, each evaluation is appended to it (see lint --report)."""
     errs = []
     paths = []
     for a in data["provenance"]["authored_against"]:
@@ -535,6 +612,8 @@ def deep_lint(data, contents, record=None):
         problem = _check_applied(where, r)
         if problem:
             errs.append(problem)
+        if data.get("checks") and kind in CHECKED_KINDS:
+            errs += checks_authored_problems(where, data, root)
     for u in data.get("upstream") or []:
         want = u.get("merge_state", engine.ALREADY_APPLIED)
         kind = u.get("kind") if data.get("kind") == spec.MIXED else None
@@ -554,7 +633,33 @@ def deep_lint(data, contents, record=None):
                 record.append(_evaluation(upstream, contents, u["repo"], u["merge_commit"], path, want, r, kind))
             if r["state"] != want:
                 errs.append(f"{where}: {r['state']}, expected {want}")
+            if data.get("checks") and u.get("kind") in CHECKED_KINDS:
+                errs += checks_merge_problems(where, data, root)
     return errs
+
+
+# The contents and upstream entries a file's checks are evaluated on: those of the whole file (no kind) and those of
+# its security unit.
+CHECKED_KINDS = (None, spec.SECURITY)
+
+
+def checks_authored_problems(where, data, root):
+    """Deep lint of the checks on a content the file was written for (root, expanded): each check matches it, since
+    the hole is there, and doesn't match the tool Galaxy loads from it with every unit of the file applied."""
+    errs = []
+    failing = dict(check_failures(data, root))
+    for i in range(len(data["checks"])):
+        if i not in failing:
+            errs.append(f"{where}: check {i} doesn't match the content the file was written for")
+    for i, text in check_failures(data, loaded_root(data, root)):
+        errs.append(f"{where}: check {i} matches the patched tool: {text!r}")
+    return errs
+
+
+def checks_merge_problems(where, data, root):
+    """Deep lint of the checks at an upstream entry's merge (root, expanded): no check matches the merged content,
+    whatever the entry's merge_state, since upstream's fix must not trip them."""
+    return [f"{where}: check {i} matches the merged content: {text!r}" for i, text in check_failures(data, root)]
 
 
 def _evaluation(role, contents, repo, commit, path, expected, r, kind=None):

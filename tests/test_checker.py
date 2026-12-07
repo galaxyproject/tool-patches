@@ -1,5 +1,5 @@
-"""Tests of the lint rules in tools/checker.py: upstream entries, provenance, header lines, layout, and deep lint on a
-small git repository built for the test.
+"""Tests of the lint rules in tools/checker.py: upstream entries, provenance, checks, header lines, layout, and deep lint
+on a small git repository built for the test.
 
     python -I -B -m unittest discover -s tests     (or: make test)
 """
@@ -18,7 +18,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 import checker  # noqa: E402
+import engine  # noqa: E402
 import patch_yaml  # noqa: E402
+import spec  # noqa: E402
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
 
@@ -72,6 +74,19 @@ def mixed(authored_against):
         ],
         provenance={"authored_against": authored_against},
     )
+
+
+# A security op quoting $input, and an absent check for the unquoted $input it fixes.
+SECURITY_OP = {"replace_text": {"path": "command", "old": "$input", "new": "'$input'", "occurrences": 1}}
+
+
+def check(path="command", pattern=r"(?<!')\$input\b", reason="The input's path reaches the shell unquoted."):
+    return {"absent": {"path": path, "pattern": pattern, "reason": reason}}
+
+
+def security(*checks, **changes):
+    """A security file (which this collection's lint refuses as a kind) with one op and the given checks."""
+    return patch(**{"kind": "security", "ops": [SECURITY_OP], "checks": list(checks) or None, **changes})
 
 
 class StaticLintTest(unittest.TestCase):
@@ -168,6 +183,132 @@ class StaticLintTest(unittest.TestCase):
     def test_authored_against_kind_values(self):
         self.assertProblem(mixed([authored(kind="mixed")]), "provenance.authored_against 0: kind must be one of")
         self.assertProblem(mixed([authored(kind="python2to3")]), "the file has no python2to3 ops")
+
+
+class ChecksLintTest(unittest.TestCase):
+    """Static lint of checks. Lint refuses security and mixed files in this collection, so these look only at the
+    problems about checks."""
+
+    def check_problems(self, data):
+        return [e for e in checker.lint_patch(data) if e.startswith("check")]
+
+    def assertChecksClean(self, data):
+        self.assertEqual(self.check_problems(data), [])
+
+    def assertCheckProblem(self, data, fragment):
+        errs = self.check_problems(data)
+        self.assertTrue(any(fragment in e for e in errs), f"no problem containing {fragment!r} in {errs}")
+
+    def test_position_in_key_order(self):
+        order = spec.TOP_LEVEL_ORDER
+        self.assertEqual(order.index("checks"), order.index("ops") + 1)
+        self.assertEqual(order.index("provenance"), order.index("checks") + 1)
+
+    def test_security_file_with_checks(self):
+        self.assertChecksClean(security(check()))
+        self.assertChecksClean(security(check(), check(path="configfiles/configfile[@name='script']", pattern="x")))
+
+    def test_mixed_file_with_security_ops(self):
+        data = mixed([authored(kind="security")])
+        data["checks"] = [check()]
+        self.assertChecksClean(data)
+
+    def test_refused_elsewhere(self):
+        self.assertCheckProblem(patch(checks=[check()]), "may carry checks; this is a compat file")
+        data = mixed([authored(kind="compat")])
+        data["ops"] = data["ops"][1:]
+        data["checks"] = [check()]
+        self.assertCheckProblem(data, "this is a mixed file without security ops")
+        self.assertCheckProblem(security(check(), ops=None), "this is a security file without ops")
+        self.assertCheckProblem(patch(kind="python2to3", checks=[check()]), "this is a python2to3 file")
+        # the compat file a collection holds today: refused however the checks are written
+        self.assertEqual(len(self.check_problems(patch(checks="x"))), 1)
+
+    def test_non_empty_list(self):
+        self.assertCheckProblem(security(checks=[]), "checks must be a non-empty list")
+        self.assertCheckProblem(security(checks={"absent": check()["absent"]}), "checks must be a non-empty list")
+
+    def test_one_check_type(self):
+        self.assertCheckProblem(security({"present": check()["absent"]}), "check 0: unknown check present")
+        self.assertCheckProblem(security({**check(), "kind": "security"}), "check 0: a check must be a single")
+        self.assertCheckProblem(security(check(), "absent"), "check 1: a check must be a single")
+
+    def test_exact_fields(self):
+        body = check()["absent"]
+        for bad in ({k: v for k, v in body.items() if k != "reason"}, {**body, "flags": "i"}, None):
+            self.assertCheckProblem(security({"absent": bad}), "check 0 absent: fields must be ['path', 'pattern'")
+
+    def test_fields_are_strings(self):
+        for k in spec.CHECK_ORDER:
+            self.assertCheckProblem(security({"absent": {**check()["absent"], k: 1}}), f"check 0: {k} must be a string")
+
+    def test_pattern_compiles(self):
+        self.assertCheckProblem(security(check(pattern="(?<!'\\$input")), "check 0: pattern doesn't compile:")
+        self.assertChecksClean(security(check(pattern="(?i)\\$INPUT")))
+
+    def test_path_is_an_ops_selector(self):
+        for path in ("command[", "//command", "/command"):
+            self.assertCheckProblem(security(check(path=path)), f"check 0: invalid selector {path!r}")
+        self.assertCheckProblem(security(check(path="./@id")), "check 0: the selector targets a tool identity")
+        self.assertCheckProblem(security(check(path="@name")), "check 0: invalid selector '@name'")
+        for path in (".", "", "./command", "configfiles/configfile", "outputs/data[@name='out']/filter"):
+            self.assertChecksClean(security(check(path=path)))
+
+    def test_reason(self):
+        for reason in ("", " ", "TODO"):
+            self.assertCheckProblem(security(check(reason=reason)), "check 0: reason must be a non-empty string")
+
+
+# Galaxy's test fixture identifier_single_unsanitized, before and after its fix (the example in docs/format.md#checks).
+IDENTIFIER_CHECK = {
+    "absent": {
+        "path": "command",
+        "pattern": r"\$\{?input1\.element_identifier\}?(?!\.replace\()",
+        "reason": "The input's element identifier reaches the shell unsanitized.",
+    }
+}
+UNSANITIZED = "<tool><command>echo 'identifier $input1.element_identifier' > 'output1';</command></tool>"
+SANITIZED = """<tool><command>
+#set $clean_identifier = $input1.element_identifier.replace(".", "_")
+echo 'identifier $clean_identifier' > 'output1';
+</command></tool>"""
+
+
+class CheckEvaluationTest(unittest.TestCase):
+    def hits(self, xml, check):
+        return engine.check_hits(engine.parse_fragment(xml), check)
+
+    def test_example(self):
+        self.assertEqual(self.hits(UNSANITIZED, IDENTIFIER_CHECK), ["$input1.element_identifier"])
+        braced = UNSANITIZED.replace("$input1.element_identifier", "${input1.element_identifier}")
+        self.assertEqual(self.hits(braced, IDENTIFIER_CHECK), ["${input1.element_identifier}"])
+        self.assertEqual(self.hits(SANITIZED, IDENTIFIER_CHECK), [])
+
+    def test_any_matched_element(self):
+        xml = "<tool><configfiles><configfile>safe</configfile><configfile>rm -rf $x</configfile></configfiles></tool>"
+        found = check(path="configfiles/configfile", pattern=r"\$x\b")
+        self.assertEqual(self.hits(xml, found), ["$x"])
+        self.assertEqual(self.hits(xml, check(path="configfiles/configfile", pattern="unsafe")), [])
+
+    def test_no_element_passes(self):
+        self.assertEqual(self.hits(UNSANITIZED, check(path="configfiles/configfile", pattern="")), [])
+
+    def test_own_text_only(self):
+        # the element's own text (lxml .text), as replace_text reads it; an element without text reads as ""
+        xml = "<tool><command>a<b/>$input</command><help/></tool>"
+        self.assertEqual(self.hits(xml, check()), [])
+        self.assertEqual(self.hits(xml, check(pattern="^a$")), ["a"])
+        self.assertEqual(self.hits(xml, check(path="help", pattern="^$")), [""])
+
+    def test_search_without_flags(self):
+        self.assertEqual(self.hits(UNSANITIZED, check(pattern="IDENTIFIER")), [])
+        self.assertEqual(self.hits(UNSANITIZED, check(pattern="(?i)IDENTIFIER")), ["identifier"])
+        self.assertEqual(self.hits(UNSANITIZED, check(pattern="output1';$")), ["output1';"])
+
+    def test_check_failures(self):
+        data = security(check(pattern="nothing"), IDENTIFIER_CHECK, check(pattern="echo"))
+        root = engine.parse_fragment(UNSANITIZED)
+        self.assertEqual(checker.check_failures(data, root), [(1, "$input1.element_identifier"), (2, "echo")])
 
 
 def write_collection(root, files):
@@ -310,6 +451,33 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(checker.yaml.safe_load(swapped), checker.yaml.safe_load(text))
         self.assertTrue(any("authored_against 0: keys" in e for e in patch_yaml.layout_problems(swapped)))
 
+    def test_checks_layout(self):
+        reason = "The input's element identifier reaches the shell unsanitized, " + "so a crafted name runs. " * 8
+        body = {"reason": reason.strip(), "pattern": IDENTIFIER_CHECK["absent"]["pattern"], "path": "command"}
+        data = security({"absent": body})
+        data = {k: data[k] for k in ("provenance", "checks", *[k for k in data if k not in ("provenance", "checks")])}
+        text = patch_yaml.dump(data)
+        self.assertEqual(checker.yaml.safe_load(text), data)
+        self.assertEqual(patch_yaml.layout_problems(text), [])
+        block = (
+            "checks:\n- absent:\n    path: command\n"
+            "    pattern: \\$\\{?input1\\.element_identifier\\}?(?!\\.replace\\()\n"
+            f"    reason: {reason.strip()}\nprovenance:\n"
+        )
+        self.assertIn("    occurrences: 1\n" + block, text)  # between ops and provenance, the body in order
+        swapped = text.replace("    path: command\n    pattern:", "    pattern:", 1).replace(
+            "    reason:", "    path: command\n    reason:", 1
+        )
+        self.assertEqual(checker.yaml.safe_load(swapped), data)
+        self.assertEqual(
+            patch_yaml.layout_problems(swapped), ["check 0: keys must be in the order ['path', 'pattern', 'reason']"]
+        )
+        moved = text.replace(block, "provenance:\n").replace("ops:\n", block.replace("provenance:\n", "ops:\n"))
+        self.assertEqual(checker.yaml.safe_load(moved), data)
+        self.assertTrue(any(e.startswith("top-level keys must be") for e in patch_yaml.layout_problems(moved)))
+        multi = security(check(reason="One sentence\nover two lines."))
+        self.assertIn("    reason: |-\n      One sentence\n      over two lines.\n", patch_yaml.dump(multi))
+
 
 TOOL = """<tool id="t" name="t" version="1.0">
     <command>ln -s {input} x.txt &amp;&amp; wc -l x.txt</command>
@@ -423,6 +591,68 @@ class DeepLintTest(unittest.TestCase):
         data["upstream"] = [upstream(merge_commit=self.commits["post"])]
         errs, _ = self.deep(data)
         self.assertIn("mismatch, expected already_applied", errs[0])
+
+    # ---- checks ----
+
+    def checked(self, *checks, at="pre", ups=()):
+        """A security file authored against the content at, with the given checks and upstream entries."""
+        return security(
+            *checks, upstream=list(ups), provenance={"authored_against": [authored(commit=self.commits[at])]}
+        )
+
+    def test_checks_pass(self):
+        # unquoted $input at "pre", quoted in the patched tool and at the upstream merge "quoted"
+        fixed = upstream(merge_commit=self.commits["quoted"])
+        errs, record = self.deep(self.checked(check(), ups=[fixed]))
+        self.assertEqual(errs, [])
+        self.assertEqual([r["found"] for r in record], ["applied", "already_applied"])
+
+    def test_check_must_match_the_authored_content(self):
+        errs, _ = self.deep(self.checked(check(), check(pattern="nothing here")))
+        self.assertEqual(
+            errs,
+            [
+                f"example/tools {self.commits['pre'][:11]} (tools/t/t.xml): check 1 doesn't match the"
+                " content the file was written for"
+            ],
+        )
+
+    def test_check_must_not_match_the_patched_tool(self):
+        errs, _ = self.deep(self.checked(check(pattern=r"\$input\b")))
+        self.assertEqual(
+            errs,
+            [f"example/tools {self.commits['pre'][:11]} (tools/t/t.xml): check 0 matches the patched tool: '$input'"],
+        )
+
+    def test_check_must_not_match_the_merge(self):
+        # whatever the merge_state: a merge that leaves the hole fails its checks ("other" and "post" read applied)
+        for at in ("other", "post"):
+            fixed = upstream(merge_commit=self.commits[at], merge_state="applied")
+            errs, _ = self.deep(self.checked(check(), ups=[fixed]))
+            where = f"example/tools#7 merge {self.commits[at][:11]} (tools/t/t.xml)"
+            self.assertEqual(errs, [f"{where}: check 0 matches the merged content: '$input'"])
+        # a merge that closed the hole some other way passes them (here the hole is linking the unquoted input)
+        fixed = upstream(merge_commit=self.commits["other"], merge_state="applied")
+        errs, _ = self.deep(self.checked(check(pattern=r"ln -s \$input\b"), ups=[fixed]))
+        self.assertEqual(errs, [])
+
+    def test_checks_in_mixed_file(self):
+        # The loaded tool has every unit applied: "ln -s" is gone only once the compat unit runs after the security one.
+        both = [authored(commit=self.commits["pre"], kind=k) for k in ("security", "compat")]
+        data = mixed(both)
+        data["checks"] = [check(), check(pattern="ln -s")]
+        errs, _ = self.deep(data)
+        self.assertEqual(errs, [])
+        # Contents and merges of the compat unit aren't checked: at "quoted" and "post" the check doesn't match / does.
+        data["provenance"]["authored_against"].append(authored(commit=self.commits["quoted"], kind="compat"))
+        data["upstream"] = [upstream(kind="compat", merge_commit=self.commits["post"])]
+        errs, _ = self.deep(data)
+        self.assertEqual(errs, [])
+        # An entry without kind is the whole file's, so it is checked.
+        data["upstream"] = [upstream(merge_commit=self.commits["post"], merge_state="mismatch")]
+        errs, _ = self.deep(data)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("check 0 matches the merged content: '$input'", errs[0])
 
     def test_report(self):
         text = patch_yaml.dump(self.file(upstream(merge_commit=self.commits["post"])))

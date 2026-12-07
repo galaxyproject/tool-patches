@@ -5,9 +5,10 @@ FORMAT_VERSION = 1
 # Lint accepts compat files only for now; docs/format.md names the format's other kinds.
 COMPAT = "compat"
 COLLECTION_KINDS = (COMPAT,)
+SECURITY = "security"
 MIXED = "mixed"
 # The kinds of ops, in the order a mixed file's units apply, each on the result of the ones before.
-UNIT_ORDER = ("python2to3", "security", COMPAT)
+UNIT_ORDER = ("python2to3", SECURITY, COMPAT)
 
 LEVELS = ("identical", "rejects_inputs", "unusual_inputs", "ordinary_inputs")
 
@@ -51,6 +52,7 @@ TOP_LEVEL_ORDER = (
     "reproducibility_reason",
     "param_model",
     "ops",
+    "checks",
     "provenance",
 )
 REQUIRED_KEYS = (
@@ -64,6 +66,12 @@ REQUIRED_KEYS = (
     "provenance",
 )
 COLLECTION_KEYS = {"name", "version", "format_version", "digest"}
+
+# checks (docs/format.md#checks): patterns that must be absent from the tool Galaxy loads, for a security file with ops
+# or a mixed file's security unit. Each check is a mapping with one check-type key whose body has exactly these keys,
+# in this order: path (an ops selector), pattern (a Python regular expression, re.search) and reason.
+CHECK_TYPES = ("absent",)
+CHECK_ORDER = ("path", "pattern", "reason")
 
 # provenance: the collection's own metadata about a file (Galaxy doesn't validate it). authored_against lists the
 # contents the file was written for: in this collection, a git commit of a content repository with the tool's path
