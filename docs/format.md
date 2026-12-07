@@ -169,7 +169,7 @@ This check is for Galaxy's test tool `identifier_single_unsanitized`. Its comman
 **Deep lint** evaluates each check on the security contents the file names (see [Lint](#lint)):
 
 1. each check matches each `provenance.authored_against` content without a `kind` or with `kind: security`: the hole is there in what the file was written for, and a check that matches nothing there is useless;
-2. no check matches the tool loaded from each of those contents, with all of the file's units applied (each on the result of the ones before, as Galaxy applies them);
+2. no check matches the tool loaded from each of those contents, with all of the file's units applied (each on the result of the ones before, as Galaxy applies them), nor, in a mixed file with compat ops, the tool loaded with its compat ops left out, as a Galaxy below their `needed_from` loads it: a check must not pass only because a compat op ran;
 3. no check matches the content at the `merge_commit` of each `upstream` entry without a `kind` or with `kind: security`, whatever its `merge_state`: the upstream fix must not trip the check, and a `mismatch` merge that passes is the "fixed some other way" case.
 
 [CONTRIBUTING.md](../CONTRIBUTING.md#write-a-check) says how to write a check. Not in the format yet: `present` checks (a pattern that must be there), a site's waiver of a failing check, check kinds on single ops, a field for regular expression flags, selectors that read attribute values, and checks on files with only an `advisory`.

@@ -69,7 +69,7 @@ A security file will also carry [`checks`](docs/format.md#checks): patterns that
 1. **Pick the element the op edits**, usually the `command` or a `configfiles/configfile`, and use the op's `path` as the check's `path`.
 2. **Write a pattern that matches the vulnerable construct and not the fix.** Anchor it so the fix's own text can't trip it: when the fix keeps the vulnerable text and wraps it (an identifier passed through `.replace(`, a value inside quotes), exclude the wrapping with a negative lookahead or lookbehind. For Galaxy's test tool `identifier_single_unsanitized`, `\$\{?input1\.element_identifier\}?(?!\.replace\()` matches the unsanitized `$input1.element_identifier` and skips `$input1.element_identifier.replace(".", "_")`.
 3. **Write one `reason` sentence** describing the exposure, as an admin should read it ("The input's element identifier reaches the shell unsanitized."), never how to exploit it.
-4. **Run `make lint-deep`.** It requires each check to match the content the file was written for, and to match neither the patched tool nor the content at a security `upstream` merge. A check that the upstream fix trips is wrong: narrow the pattern.
+4. **Run `make lint-deep`.** It requires each check to match the content the file was written for, and to match neither the patched tool (in a mixed file, also with its compat ops left out, as a Galaxy below their `needed_from` loads it) nor the content at a security `upstream` merge. A check that the upstream fix trips is wrong: narrow the pattern.
 
 ## Galaxy versions that read these files
 

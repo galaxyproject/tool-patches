@@ -88,11 +88,11 @@ def unit_root(data, root, kind, galaxy_series=None):
     return root
 
 
-def loaded_root(data, root, galaxy_series=None):
+def loaded_root(data, root, galaxy_series=None, skip=()):
     """The tool Galaxy loads from root with every unit of the file applied where it applies: a mixed file's units in
-    spec.UNIT_ORDER, each on the result of the ones before; another file's ops as one unit. root itself when nothing
-    applies."""
-    kinds = spec.UNIT_ORDER if data.get("kind") == spec.MIXED else (None,)
+    spec.UNIT_ORDER, each on the result of the ones before; another file's ops as one unit. A mixed file's units of the
+    kinds in skip are left out. root itself when nothing applies."""
+    kinds = [k for k in spec.UNIT_ORDER if k not in skip] if data.get("kind") == spec.MIXED else [None]
     for kind in kinds:
         ops = data["ops"] if kind is None else unit_ops(data, kind)
         if ops:
@@ -652,14 +652,21 @@ def deep_lint(data, contents, record=None):
 
 def checks_authored_problems(where, data, root):
     """Deep lint of the checks on a content the file was written for (root, expanded): each check matches it, since
-    the hole is there, and doesn't match the tool Galaxy loads from it with every unit of the file applied."""
+    the hole is there, and doesn't match the tool Galaxy loads from it with every unit of the file applied, nor, for a
+    mixed file with compat ops, the tool with its compat unit left out, which a Galaxy below the compat ops'
+    needed_from loads (so a check can't pass only because a compat op ran)."""
     errs = []
     failing = dict(check_failures(data, root))
     for i in range(len(data["checks"])):
         if i not in failing:
             errs.append(f"{where}: check {i} doesn't match the content the file was written for")
-    for i, text in check_failures(data, loaded_root(data, root)):
+    patched = dict(check_failures(data, loaded_root(data, root)))
+    for i, text in patched.items():
         errs.append(f"{where}: check {i} matches the patched tool: {text!r}")
+    if data.get("kind") == spec.MIXED and unit_ops(data, spec.COMPAT):
+        for i, text in check_failures(data, loaded_root(data, root, skip=(spec.COMPAT,))):
+            if i not in patched:
+                errs.append(f"{where}: check {i} matches the patched tool without its compat ops: {text!r}")
     return errs
 
 

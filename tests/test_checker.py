@@ -654,12 +654,18 @@ class DeepLintTest(unittest.TestCase):
         self.assertEqual(errs, [])
 
     def test_checks_in_mixed_file(self):
-        # The loaded tool has every unit applied: "ln -s" is gone only once the compat unit runs after the security one.
         both = [authored(commit=self.commits["pre"], kind=k) for k in ("security", "compat")]
         data = mixed(both)
-        data["checks"] = [check(), check(pattern="ln -s")]
+        data["checks"] = [check()]
         errs, _ = self.deep(data)
         self.assertEqual(errs, [])
+        # "ln -s" is gone only once the compat unit runs after the security one, and a Galaxy below the compat ops'
+        # needed_from loads the tool without it: a check passing only because a compat op ran is refused.
+        data["checks"] = [check(), check(pattern="ln -s")]
+        errs, _ = self.deep(data)
+        where = f"example/tools {self.commits['pre'][:11]} (tools/t/t.xml) [security]"
+        self.assertEqual(errs, [f"{where}: check 1 matches the patched tool without its compat ops: 'ln -s'"])
+        data["checks"] = [check()]
         # Contents and merges of the compat unit aren't checked: at "quoted" and "post" the check doesn't match / does.
         data["provenance"]["authored_against"].append(authored(commit=self.commits["quoted"], kind="compat"))
         data["upstream"] = [upstream(kind="compat", merge_commit=self.commits["post"])]
