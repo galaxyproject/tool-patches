@@ -64,7 +64,7 @@ make lint
 <a id="write-a-check"></a>
 ## Write a check (security files, forthcoming)
 
-A security file will also carry [`checks`](docs/format.md#checks): what must be absent from, or present in, the tool Galaxy loads, so Galaxy can tell whether the hole is closed whichever collection, edit or upstream fix closed it. This collection holds no security files yet, and Galaxy doesn't accept the field yet; this is how a check will be written.
+A security file will also carry [`checks`](docs/format.md#checks): what must be absent from, or present in, the tool Galaxy loads, so Galaxy can tell whether the hole is closed whichever collection, edit or upstream fix closed it. This collection holds no security files yet, and Galaxy ignores the field for now (running checks is in progress on galaxyproject/galaxy#25233); this is how a check will be written.
 
 **Which type.** Write one check per independent hole the ops close.
 
@@ -95,7 +95,7 @@ Both types:
 
 Galaxy accepts `provenance` and the upstream keys `dropped`, `variant` and `merge_state` from the open pull request [galaxyproject/galaxy#25233](https://github.com/galaxyproject/galaxy/pull/25233) (against release_25.1; its commit 2d3048884b7 adds them to Galaxy's patch file model), and Galaxy's later branches get them by merging forward. It isn't in a Galaxy release yet. An older Galaxy with tool patch support refuses a file with them as having unknown keys.
 
-No Galaxy accepts [`checks`](docs/format.md#checks) yet: Galaxy would skip a file with them, so none goes into `main` until Galaxy accepts the field.
+Galaxy with #25233's lenient loading ignores [`checks`](docs/format.md#checks), with one warning per file, and applies the file's ops as before. Galaxy support for running checks (both types, `within`, cumulative across collections, the state `exposed`) is in progress on #25233; no file with `checks` goes into `main` until that lands.
 
 ## Tables of patches by kind
 

@@ -64,13 +64,13 @@ Everything a tool reads is a field: the contents a file was written for are in [
 Unknown keys are rejected. Files list the fields in this order (`spec.TOP_LEVEL_ORDER`), and lint reports a file that doesn't.
 
 <a id="adding-fields"></a>
-**Adding a field.** Lint rejects keys it doesn't know. Galaxy refuses them today (see [checks](#checks)), but it is moving to load files strictly only where a mistake would change what it applies, with lenient loading to land on [galaxyproject/galaxy#25233](https://github.com/galaxyproject/galaxy/pull/25233):
+**Adding a field.** Lint rejects keys it doesn't know. Galaxy, from the open pull request [galaxyproject/galaxy#25233](https://github.com/galaxyproject/galaxy/pull/25233) (carried to Galaxy's later branches; not yet in a release), loads a file strictly only where a mistake would change what it applies:
 
-- **Strict:** the ops, `checks`, the file's `kind`, and the values of the fields that gate a patch (`needed_from`, `reproducibility`). A file with an invalid one is skipped, as today.
-- **Lenient:** an unknown key at the top level or inside an `upstream`, `galaxy_change` or `advisory` entry will be ignored with a warning, and an unknown value of a metadata enumeration (such as an advisory's `action`) will fall back with a warning.
-- **Lint only:** rules about how a file is written, such as `reproducibility_reason` against the level, the `galaxy_change` rules and the shape of `upstream` entries, will be this collection's lint and not Galaxy's.
+- **Strict:** the ops, the file's `kind` and `format_version`, and the fields that gate the ops (`needed_from`, `reproducibility`, `reproducibility_doc`), with the rules tying them to the ops. A file with an invalid one is skipped.
+- **Lenient:** an unknown key at the top level or inside an `upstream` or `galaxy_change` entry is ignored, with one warning per file naming what was left out. A wrongly typed `upstream`, `galaxy_change`, `reproducibility_reason` or `provenance` is dropped (of `upstream` and `galaxy_change`, only the bad entries), and named in the same warning. An unknown upstream `merge_state` reads as `mismatch`.
+- **Lint only:** rules about how a file is written, such as `reproducibility_reason` against the level, the `galaxy_change` rules and the shape of `upstream` entries. Galaxy enforced some of them when it loaded a file, until its lenient loading; this collection's lint carries those too ([Lint](#lint)).
 
-So **a new field that restricts when a patch applies goes inside `ops` or `checks`, where Galaxy is strict, or comes with a format change**: as a new top-level or entry key, a Galaxy that doesn't know it would then ignore it and apply the patch anyway. Plain metadata, which no Galaxy decision reads, can be added freely (to `tools/spec.py` as well, for lint).
+So **a new field that changes whether or how ops apply goes inside `ops`, where Galaxy is strict, or needs a `format_version` bump**: as a new top-level or entry key, an older Galaxy would ignore it as an unknown key and apply the ops anyway (Galaxy's patch file model says the same, from its commit 34cfd0f5145). Plain metadata, which no Galaxy decision reads, can be added freely (to `tools/spec.py` as well, for lint).
 
 | Field | Type | Required | Rules |
 |---|---|---|---|
@@ -81,11 +81,11 @@ So **a new field that restricts when a patch applies goes inside `ops` or `check
 | `upstream` | list | no | see [upstream](#upstream); `[]` and omitting it mean the same |
 | `reproducibility` | `identical` | yes | compat ops never change job results; see [Reproducibility](#reproducibility) |
 | `reproducibility_doc` | string | yes | which jobs the patch affects and how; non-empty, not `TODO` |
-| `reproducibility_reason` | string | no | one sentence on why the outputs are unchanged; non-empty when present |
+| `reproducibility_reason` | string | yes, as `identical` is below every [proposed level](#security-the-fix-may-change-what-jobs-do) | one sentence on why the outputs are unchanged; non-empty, not `TODO` |
 | `param_model` | `unknown` | no | skips deep lint's parameter-model comparison; only for a tool whose parameter model can't be built |
 | `ops` | list | yes | non-empty; see [Ops](#ops) |
 | `checks` | list | no | security files, and mixed files' security units, only; so lint refuses it in this collection today; see [checks](#checks) |
-| `provenance` | mapping | yes | the contents the file was written for; string keys only (Galaxy refuses others, such as an unquoted `on:`); see [provenance](#provenance) |
+| `provenance` | mapping | yes | the contents the file was written for; string keys only (Galaxy drops a `provenance` with others, such as an unquoted `on:`); see [provenance](#provenance) |
 
 <a id="needed_from"></a>
 ### needed_from
@@ -181,9 +181,9 @@ When all of a file's checks pass, the hole is closed in the loaded tool.
 
 **Which files.** A `security` file with ops, or a `mixed` file with security ops, whose checks belong to its security unit; a mixed file's compat and python2to3 units have none. No other file may carry checks: not `compat` or `python2to3` files, and not a security file with only an `advisory`. This collection holds compat files only, so lint refuses `checks` in every file here today.
 
-**What Galaxy does with them** (forthcoming in Galaxy). Ops stay first-collection-only: Galaxy applies the ops of the first collection in `tool_patch_paths` that has a file for the key. Checks come from *every* collection with a file for the key, shadowed ones included, and run on the tool Galaxy finally loads, whatever patched it: this collection, a site's own collection listed first, an admin's edit, or an upstream fix. So a security fix dropped for any reason (a site file listed first, a file Galaxy can't use, a `mismatch`, a [reproducibility cap](#what-galaxy-does-with-the-level)) still shows. A failing check gives the tool the security state `exposed`, with the check's `reason`. A passing check after a `mismatch` means the hole was fixed some other way.
+**What Galaxy will do with them** (in progress on [galaxyproject/galaxy#25233](https://github.com/galaxyproject/galaxy/pull/25233)). Ops stay first-collection-only: Galaxy applies the ops of the first collection in `tool_patch_paths` that has a file for the key. Checks come from *every* collection with a file for the key, shadowed ones included, and run on the tool Galaxy finally loads, whatever patched it: this collection, a site's own collection listed first, an admin's edit, or an upstream fix. So a security fix dropped for any reason (a site file listed first, a file Galaxy can't use, a `mismatch`, a [reproducibility cap](#what-galaxy-does-with-the-level)) still shows. A failing check gives the tool the security state `exposed`, with the check's `reason`. A passing check after a `mismatch` means the hole was fixed some other way.
 
-**Galaxy doesn't accept `checks` yet.** Galaxy's patch file model refuses unknown keys, still so with [galaxyproject/galaxy#25233](https://github.com/galaxyproject/galaxy/pull/25233), which accepts `provenance`; so every Galaxy with tool patch support today would skip a file with `checks`, and that file would still shadow the same key in later collections. No file with `checks` goes into `main` until Galaxy accepts the field, with both check types.
+**What Galaxy does with them today.** Galaxy with #25233's lenient loading ignores `checks` as an unknown key, with one warning per file, and applies the file's ops as before. Galaxy support for running checks (both types, `within`, checks cumulative across collections, the state `exposed`) is in progress on #25233. No file with `checks` goes into `main` until that lands.
 
 **Deep lint** evaluates each check on the security contents the file names (see [Lint](#lint)):
 
@@ -251,12 +251,12 @@ Because they are `identical`, the site caps below never block compat or python2t
 A security fix sometimes has to change how the tool behaves to make it safe: refusing a value that could inject a command, quoting or sanitizing a value before it reaches the shell, cleaning file names, or, rarely, updating a requirement. Those changes are the point of the patch, and the level says how far they reach.
 
 - **The fix only.** Upstream PRs often bundle behaviour changes with a security fix, and upstream bumps the version for them. A patch carries only the fix; otherwise an old version string would behave like the new one. When one upstream edit is both the fix and a behaviour change, a security-only variant keeps the old behaviour where it can. So `ordinary_inputs` should mean that the fix *itself* changes ordinary jobs, which should be rare.
-- **A proposed level from the ops.** Galaxy proposes the lowest level the ops' targets allow, looking at the elements each op selects or inserts and ignoring the structural ones (`tool`, `inputs`, `section`, `conditional`, `when`, `repeat`):
-  - only validators inside a `<param>`: `rejects_inputs`;
-  - also sanitizers (`sanitizer`, `valid`, `mapping`, `add`, `remove`) or the text of the `command` or a `configfile`: `unusual_inputs`;
-  - requirements, or anything else: `ordinary_inputs`.
+- **A proposed level from the ops.** Lint proposes the lowest level the ops' targets allow, from the last step of each op's selector (predicates stripped) and the root tag of each fragment it inserts or replaces, ignoring the structural tags (`tool`, `inputs`, `section`, `conditional`, `when`, `repeat`):
+  - `validator`, with nothing besides it but `param`: `rejects_inputs`;
+  - a sanitizer tag (`sanitizer`, `valid`, `mapping`, `add`, `remove`), `command`, `configfile` or `configfiles`: `unusual_inputs`;
+  - requirements (named in the selector or anywhere in a fragment), or anything else: `ordinary_inputs`.
 
-  The proposal is never `identical`. A file may declare a higher level than the proposal. A lower one needs `reproducibility_reason`, one sentence saying why the lower level is right, and Galaxy refuses (skips) a file below its proposal without one.
+  The file's proposal is the highest of its ops'; in a mixed file only the security ops count, unless it has none, and python2to3 files are exempt. The proposal is never `identical`, so every compat file gives a reason. A file may declare a higher level than the proposal. A lower one needs `reproducibility_reason`, one sentence saying why the lower level is right. This is Galaxy's rule, which Galaxy enforced when it loaded a file until its lenient loading on #25233 left it to lint (`checker.reason_below_proposal`).
 - **`changes_requirements: true`** marks a file whose ops change `<requirements>` (packages or containers). Galaxy checks it against the ops, which must touch requirements exactly when it is set. It is independent of the level.
 - **In a mixed file**, `reproducibility`, `reproducibility_doc` and `changes_requirements` describe the security ops. Compat ops in a mixed file can't touch requirements.
 
@@ -352,7 +352,7 @@ Two properties must hold wherever a file is `applied`; `checker.py check` and de
 
 - **collection.yml**: exactly the four keys, `format_version: 1`, a CalVer `version`, and a current `digest`.
 - **Paths**: every file under `patches/` is a `.yml` key as in [Keys and paths](#keys-and-paths), with a path-safe version.
-- **Fields**: the [top-level fields](#top-level-fields), their types and order, `kind: compat`, `reproducibility: identical`, a quoted `needed_from`, well-formed `galaxy_change` and [`upstream`](#upstream) entries, and a [`provenance`](#provenance) with full commit shas.
+- **Fields**: the [top-level fields](#top-level-fields), their types and order, `kind: compat`, `reproducibility: identical` with a `reproducibility_reason` (below the [proposed level](#security-the-fix-may-change-what-jobs-do)), a quoted `needed_from`, well-formed `galaxy_change` and [`upstream`](#upstream) entries, and a [`provenance`](#provenance) with full commit shas.
 - **Ops**: exactly one op type with exactly its fields, an exact positive `occurrences`, `old != new`, parsable selectors and fragments, no identity or requirement targets, a valid `position`.
 - **Checks**: only in the files that may carry them ([checks](#checks); none in this collection today); a non-empty list, each check one `absent` key with exactly `path`, `pattern` and `reason`, or one `present` key with `path` and `reason` and optionally `within` and `pattern`, all strings; `within` (on `present` only) non-empty and, like `path`, a valid op selector; `pattern` non-empty and a regular expression that compiles (lint prints Python's error); `reason` non-empty and not `TODO`; at least one `provenance.authored_against` content without `kind` or with `kind: security`, for deep lint to evaluate them on.
 - **Comments**: no comment line, in the header or elsewhere, shaped like metadata ([Header](#header)).
