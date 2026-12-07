@@ -21,7 +21,7 @@ Each patch file has a `kind`, and Galaxy applies and reports each kind on its ow
        - /srv/galaxy/tool-patches
    ```
 
-   `tool_patch_paths` is an ordered list of collection directories (`builtin` names the collection shipped with Galaxy). Relative paths resolve against Galaxy's working directory.
+   `tool_patch_paths` is an ordered list of collection directories (`builtin` names the collection shipped with Galaxy). Relative paths resolve against Galaxy's configuration directory (`config_dir`).
 3. Restart every Galaxy process. Collections are read once per process, so an update to this repository takes effect when the processes restart.
 
 Galaxy matches each installed tool by its Tool Shed owner, repository, tool id and version, applies the patch right after macro expansion, and reports the patch state (`applied`, `already_applied`, `mismatch` or `skipped`) to admins in the tool API and the startup log. The patch's anchors decide whether it applies: a tool whose content already has the fix reads `already_applied`, and one whose content differs reads `mismatch` and loads unpatched.
