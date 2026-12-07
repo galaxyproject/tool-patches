@@ -64,12 +64,32 @@ make lint
 <a id="write-a-check"></a>
 ## Write a check (security files, forthcoming)
 
-A security file will also carry [`checks`](docs/format.md#checks): patterns that must be absent from the tool Galaxy loads, so Galaxy can tell whether the hole is closed whichever collection, edit or upstream fix closed it. This collection holds no security files yet, and Galaxy doesn't accept the field yet; this is how a check will be written.
+A security file will also carry [`checks`](docs/format.md#checks): what must be absent from, or present in, the tool Galaxy loads, so Galaxy can tell whether the hole is closed whichever collection, edit or upstream fix closed it. This collection holds no security files yet, and Galaxy doesn't accept the field yet; this is how a check will be written.
+
+**Which type.** Write one check per independent hole the ops close.
+
+- The fix is in the command or a configfile's text (a `replace_text`, or a `replace_element` there): an `absent` check on the vulnerable construct the op removes.
+- The fix is only in the inputs (a validator or sanitizer added to a parameter, or a parameter replaced by a guarded one), and the command reads the same before and after: a `present` check on the guard the op adds. There is nothing to forbid.
+- Both: one check of each type, each for its own hole.
+
+Prefer the check any sound fix passes: deep lint requires upstream's own fix to pass it too.
+
+An `absent` check:
 
 1. **Pick the element the op edits**, usually the `command` or a `configfiles/configfile`, and use the op's `path` as the check's `path`.
-2. **Write a pattern that matches the vulnerable construct and not the fix.** Anchor it so the fix's own text can't trip it: when the fix keeps the vulnerable text and wraps it (an identifier passed through `.replace(`, a value inside quotes), exclude the wrapping with a negative lookahead or lookbehind. For Galaxy's test tool `identifier_single_unsanitized`, `\$\{?input1\.element_identifier\}?(?!\.replace\()` matches the unsanitized `$input1.element_identifier` and skips `$input1.element_identifier.replace(".", "_")`.
-3. **Write one `reason` sentence** describing the exposure, as an admin should read it ("The input's element identifier reaches the shell unsanitized."), never how to exploit it.
-4. **Run `make lint-deep`.** It requires each check to match the content the file was written for, and to match neither the patched tool (in a mixed file, also with its compat ops left out, as a Galaxy below their `needed_from` loads it) nor the content at a security `upstream` merge. A check that the upstream fix trips is wrong: narrow the pattern.
+2. **Start from the bare value.** The first pattern to try is the value's placeholder alone, in every spelling Cheetah renders the same: `$name`, `${name}`, `$(name)`, `$[name]`, `$!name` and `${ name }` are all matched by `\$[!*]?[{(\[]?\s*name\b\s*[})\]]?`. Add context only when the bare value can't tell the hole from the fix.
+3. **Anchor it so the fix's own text can't trip it.** A fix usually keeps the value it fixes and wraps it (an identifier passed through `.replace(`, a value inside quotes): exclude the wrapping with a negative lookahead or lookbehind. For Galaxy's test tool `identifier_single_unsanitized`, `\$\{?input1\.element_identifier\}?(?!\.replace\()` matches the unsanitized `$input1.element_identifier` and skips `$input1.element_identifier.replace(".", "_")`. Never tell the hole from the fix by spelling alone (`\$\{name\}` against a fix that writes `$name`): a respelled hole would pass.
+
+A `present` check:
+
+1. **Select the guard** the op adds, under the parameter it guards: `inputs//param[@name='sample_name']/validator` (`//` reaches a parameter inside a conditional or section). Narrow it with attribute predicates where that makes it a guard (`validator[@type='regex']`).
+2. **Use `within` for several sites, or a parameter a later version may drop.** `within` selects the sites (`.//param[@type='text']`, or `.//param[@name='sample_name']`) and `path` the guard under each (`validator`): the check passes when every site has the guard, and where there is no site.
+3. **Match what makes it a guard.** For a regular-expression validator, match its whole value, anchored at both ends, with the fix's end anchor in it: `^\^\[A-Za-z0-9_.-\]\+\$$` for the fix's `^[A-Za-z0-9_.-]+$`. A looser pattern lets a validator that doesn't guard pass: `^[\s\S]*$` lets everything through, and `^[A-Za-z0-9_.-]+` without `$` only needs the value to start right. An element whose rules are children and attributes, not text, such as a sanitizer, takes no `pattern`: its path alone. The authored content must not have the guard already.
+
+Both types:
+
+1. **Write one `reason` sentence** describing the exposure, as an admin should read it ("The input's element identifier reaches the shell unsanitized.", "The sample name has no validator keeping it out of the shell."), never how to exploit it.
+2. **Run `make lint-deep`.** It requires each check to fail on the content the file was written for, and to pass on the patched tool (in a mixed file, also with its compat ops left out, as a Galaxy below their `needed_from` loads it) and on the content at each security `upstream` merge. An `absent` check that the upstream fix trips is too broad: narrow the pattern. A `present` check that the upstream fix fails names a form of guard upstream didn't write: if upstream's guard is sound, pick a pattern both pass.
 
 ## Galaxy versions that read these files
 
