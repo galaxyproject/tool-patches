@@ -95,7 +95,7 @@ An `absent` check without a `pattern`:
 
 A `present` check:
 
-1. **Select the guard** the op adds, under the parameter it guards: `inputs//param[@name='sample_name']/validator` (`//` reaches a parameter inside a conditional or section). Narrow it with attribute predicates where that makes it a guard (`validator[@type='regex']`).
+1. **Select the guard** the op adds, under the parameter it guards: `inputs//param[@name='sample_name']/validator` (`//` reaches a parameter inside a conditional or section). Narrow it with attribute predicates where that makes it a guard (`validator[@type='regex']`). A sanitizer step takes `[1]` first, `sanitizer[1][@invalid_char='']`: Galaxy reads only a parameter's first `<sanitizer>`, and lint refuses a `present` check that could find its guard in a later one.
 2. **Use `within` for several sites, or a parameter a later version may drop.** `within` selects the sites (`.//param[@type='text']`, or `.//param[@name='sample_name']`) and `path` the guard under each (`validator`): the check passes when every site has the guard, and where there is no site.
 3. **Match what makes it a guard.** For a regular-expression validator, match its whole value, anchored at both ends, with the fix's end anchor in it: `^\^\[A-Za-z0-9_.-\]\+\$$` for the fix's `^[A-Za-z0-9_.-]+$`. A looser pattern lets a validator that doesn't guard pass: `^[\s\S]*$` lets everything through, and `^[A-Za-z0-9_.-]+` without `$` only needs the value to start right. An element whose rules are children and attributes, not text, such as a sanitizer, takes no `pattern`: its path alone. The authored content must not have the guard already.
 
