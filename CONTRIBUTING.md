@@ -64,7 +64,7 @@ make lint
 <a id="write-a-check"></a>
 ## Write a check (security files, forthcoming)
 
-A security file will also carry [`checks`](docs/format.md#checks): what must be absent from, or present in, the tool Galaxy loads, so Galaxy can tell whether the hole is closed whichever collection, edit or upstream fix closed it. This collection holds no security files yet, and Galaxy ignores the field for now (running checks is in progress on galaxyproject/galaxy#25233); this is how a check will be written.
+A security file will also carry [`checks`](docs/format.md#checks): what must be absent from, or present in, the tool Galaxy loads, so Galaxy can tell whether the hole is closed whichever collection, edit or upstream fix closed it. This collection holds no security files yet, and only the open pull request galaxyproject/galaxy#25233 runs checks so far (a tool whose check fails reads `exposed`, and still loads); this is how a check will be written.
 
 **Which type.** Write one check per independent hole the ops close.
 
@@ -91,6 +91,7 @@ An `absent` check without a `pattern`:
 
 1. **Select the switch, not its value**: `inputs//param[@name='sample_name']/sanitizer[@sanitize]` for the sanitizer the fix adds to `sample_name`, `options[@sanitize]` for the tool-wide switch (a `path` is relative to the tool, so this is the tool's own `<options>`, not a select parameter's). The check fails when the path selects any element. `[@sanitize]` matches whatever the value: a selector compares values exactly, and Galaxy reads anything but `true`, `yes`, `on` or `1` (in any case) as off.
 2. **Expect it to pass on the content the file was written for** when that content lacks the guard: it guards the fix, and another check in the file finds the hole. Deep lint requires at least one of the file's checks to fail there.
+3. **Prove it can fail.** With `sanitize="False"` set on that sanitizer in the patched tool (or `<options sanitize="False"/>` added under the tool), the check must fail. Deep lint makes that change wherever the check passes on the content the file was written for, and refuses the check when it still passes: a misspelt parameter name selects nothing, so no sanitizer gets the switch. It can't tell a misspelt switch attribute (`[@santize]`), since it sets that attribute; spell it as Galaxy reads it.
 
 A `present` check:
 
@@ -101,13 +102,13 @@ A `present` check:
 Both types:
 
 1. **Write one `reason` sentence** describing the exposure, as an admin should read it ("The input's element identifier reaches the shell unsanitized.", "The sample name has no validator keeping it out of the shell."), never how to exploit it.
-2. **Run `make lint-deep`.** It requires each check (except an `absent` check without a `pattern`) to fail on the content the file was written for, at least one of the file's checks to fail there, and every check to pass on the patched tool (in a mixed file, also with its compat ops left out, as a Galaxy below their `needed_from` loads it) and on the content at each security `upstream` merge. An `absent` check that the upstream fix trips is too broad: narrow the pattern. A `present` check that the upstream fix fails names a form of guard upstream didn't write: if upstream's guard is sound, pick a pattern both pass. When upstream's merge really leaves the hole open (the PR fixed other holes, not this one), list the check's index in [`provenance.open_upstream`](docs/format.md#open_upstream): deep lint then requires it to fail at the merge, and says when a later merge closes the hole, so the index can be dropped.
+2. **Run `make lint-deep`.** It requires each check to fail on the content the file was written for (an `absent` check without a `pattern` may pass there once proved able to fail), at least one of the file's checks to fail there, and every check to pass on the patched tool (in a mixed file, also with its compat ops left out, as a Galaxy below their `needed_from` loads it) and on the content at each security `upstream` merge. An `absent` check that the upstream fix trips is too broad: narrow the pattern. A `present` check that the upstream fix fails names a form of guard upstream didn't write: if upstream's guard is sound, pick a pattern both pass. When upstream's merge really leaves the hole open (the PR fixed other holes, not this one), list the check's index in [`provenance.open_upstream`](docs/format.md#open_upstream): deep lint then requires it to fail at the merge, and says when a later merge closes the hole, so the index can be dropped.
 
 ## Galaxy versions that read these files
 
 Galaxy accepts `provenance` and the upstream keys `dropped`, `variant` and `merge_state` from the open pull request [galaxyproject/galaxy#25233](https://github.com/galaxyproject/galaxy/pull/25233) (against release_25.1; its commit 2d3048884b7 adds them to Galaxy's patch file model), and Galaxy's later branches get them by merging forward. It isn't in a Galaxy release yet. An older Galaxy with tool patch support refuses a file with them as having unknown keys.
 
-Galaxy with #25233's lenient loading ignores [`checks`](docs/format.md#checks), with one warning per file, and applies the file's ops as before. Galaxy support for running checks (both types, `within`, cumulative across collections, the state `exposed`) is in progress on #25233; no file with `checks` goes into `main` until that lands.
+#25233 runs [`checks`](docs/format.md#checks) (at its head 6346d2327bb): both types, `within`, an optional `pattern` on both, the negate rule (on `present` checks only), checks gathered from every collection's file, and the state `exposed`, as a report only (the tool still loads). No file with `checks` goes into `main` until #25233 is merged and the maintainers say so.
 
 ## Tables of patches by kind
 
