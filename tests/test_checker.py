@@ -383,7 +383,7 @@ class ChecksLintTest(unittest.TestCase):
         self.assertChecksClean(
             security(present(".//param[@name='sample_name']/validator", r"^\^\[A-Za-z0-9_.-\]\+\$$"))
         )
-        self.assertChecksClean(security(present(".//param[@name='sample_name']/sanitizer[@invalid_char='']")))
+        self.assertChecksClean(security(present(".//param[@name='sample_name']/sanitizer[1][@invalid_char='']")))
         self.assertChecksClean(security(present("validator", "x", within=".//param[@type='text']")))
         message = (
             "check 0 present: fields must be ['within', 'path', 'pattern', 'reason'] (within and pattern optional)"
@@ -401,6 +401,50 @@ class ChecksLintTest(unittest.TestCase):
         self.assertCheckProblem(security({"absent": within}), "check 0: within is only for present checks")
         self.assertCheckProblem(security(guard("sanitizer[")), "check 0: invalid selector 'sanitizer['")
         self.assertCheckProblem(security(guard("command", reason="TODO")), "check 0: reason must be a non-empty")
+
+    def test_present_reads_the_first_sanitizer(self):
+        def message(field):
+            return (
+                "check 0: a param's first <sanitizer> is the only one Galaxy reads: write sanitizer[1] (first predicate)"
+                f" in {field}"
+            )
+
+        for path in (
+            "inputs//param[@name='sample_name']/sanitizer",
+            "inputs//param[@name='sample_name']/sanitizer[@invalid_char='']",
+            "inputs//param[@name='sample_name']/sanitizer[@invalid_char=''][1]",
+            ".//sanitizer/valid",
+            "inputs/param/sanitizer[1]/valid/../../sanitizer",
+        ):
+            self.assertEqual(self.check_problems(security(present(path))), [message("path")])
+        for within in ("inputs//param[@name='sample_name']/sanitizer", ".//sanitizer/valid"):
+            self.assertEqual(self.check_problems(security(present("remove", within=within))), [message("within")])
+        both = present("sanitizer/valid", within=".//param/sanitizer")
+        self.assertEqual(self.check_problems(security(both)), [message("within"), message("path")])
+        for path in (
+            "inputs//param[@name='sample_name']/sanitizer[1]",
+            "inputs//param[@name='sample_name']/sanitizer[1][@invalid_char='']",
+            ".//sanitizer[1]/valid",
+            ".//param[sanitizer]/validator",
+            "inputs/param[@name='sanitizer']/validator",
+            ".//valid",
+        ):
+            self.assertChecksClean(security(present(path)))
+        self.assertChecksClean(security(present("remove", within=".//sanitizer[1]/valid")))
+        # absent checks read every sanitizer, the stricter reading
+        self.assertChecksClean(security(guard("inputs//param[@name='sample_name']/sanitizer[@sanitize]")))
+        self.assertChecksClean(security(check(path=".//sanitizer/valid", pattern="x")))
+
+    def test_first_sanitizer_selector(self):
+        # sanitizer[1][@a='v'] is the first sanitizer when it has a='v', not the first sanitizer that has it
+        two = engine.parse_fragment(
+            '<tool><inputs><param name="x"><sanitizer/><sanitizer invalid_char=""><valid/></sanitizer></param>'
+            '<param name="y"><sanitizer invalid_char=""><valid/></sanitizer><sanitizer><valid/></sanitizer></param>'
+            "</inputs></tool>"
+        )
+        owner = [e.getparent().get("name") for e in two.findall("inputs/param/sanitizer[1][@invalid_char='']")]
+        self.assertEqual(owner, ["y"])
+        self.assertEqual([e.getparent().getparent().get("name") for e in two.findall(".//sanitizer[1]/valid")], ["y"])
 
     def test_pattern_non_empty(self):
         self.assertCheckProblem(security(check(pattern="")), "check 0: pattern must be non-empty")
@@ -958,6 +1002,7 @@ S_OFF = S_GUARDED.replace("<sanitizer ", '<sanitizer sanitize="False" ')
 S_OP = {"replace_element": {"path": "inputs/param", "old": V_PARAM, "new": S_GUARDED, "occurrences": 1}}
 S_ON_OP = {"replace_element": {"path": "inputs/param", "old": S_OFF, "new": S_GUARDED, "occurrences": 1}}
 S_PATH = "inputs//param[@name='sample_name']/sanitizer"
+S_FIRST = f"{S_PATH}[1]"  # a present check reads the first sanitizer, the one Galaxy reads
 # whole value, end-anchored: the fix's validator, verbatim
 V_PATTERN = r"^\^\[A-Za-z0-9_.-\]\+\$$"
 
@@ -1147,9 +1192,9 @@ class DeepLintTest(unittest.TestCase):
         )
 
     def test_present_check_must_pass_on_the_patched_tool(self):
-        errs, _ = self.deep(self.guarded(present("inputs/param/sanitizer")))
+        errs, _ = self.deep(self.guarded(present("inputs/param/sanitizer[1]")))
         self.assertEqual(errs, [f"{self.v_where('unguarded')}: check 0 doesn't find its guard in the patched tool"])
-        errs, _ = self.deep(self.guarded(present("sanitizer", within="inputs/param")))
+        errs, _ = self.deep(self.guarded(present("sanitizer[1]", within="inputs/param")))
         self.assertEqual(
             errs,
             [
@@ -1178,7 +1223,7 @@ class DeepLintTest(unittest.TestCase):
     def test_absent_without_pattern_may_pass_on_the_authored_content(self):
         # it guards the sanitizer the op adds, which the authored content lacks; the present check finds the hole
         fixed = upstream(merge_commit=self.commits["sanitized"])
-        errs, _ = self.deep(self.sanitized(present(S_PATH), guard(f"{S_PATH}[@sanitize]"), ups=[fixed]))
+        errs, _ = self.deep(self.sanitized(present(S_FIRST), guard(f"{S_PATH}[@sanitize]"), ups=[fixed]))
         self.assertEqual(errs, [])
 
     def test_absent_without_pattern_as_the_hole_check(self):
@@ -1197,7 +1242,7 @@ class DeepLintTest(unittest.TestCase):
             ],
         )
         # a check that proves the hole and passes there is reported on its own (the op reads already_applied there)
-        errs, _ = self.deep(self.sanitized(guard(f"{S_PATH}[@sanitize]"), present(S_PATH), at="sanitized"))
+        errs, _ = self.deep(self.sanitized(guard(f"{S_PATH}[@sanitize]"), present(S_FIRST), at="sanitized"))
         where = self.v_where("sanitized")
         self.assertEqual(
             errs,
@@ -1218,35 +1263,35 @@ class DeepLintTest(unittest.TestCase):
         # a misspelt parameter name, or attribute in its predicate: the guard selects nothing anywhere, and no switch
         # set on what the rest of its path selects can make it fail
         for typo in ("inputs//param[@name='sample_nmae']/sanitizer", "inputs//param[@nmae='sample_name']/sanitizer"):
-            errs, _ = self.deep(self.sanitized(present(S_PATH), guard(f"{typo}[@sanitize]")))
+            errs, _ = self.deep(self.sanitized(present(S_FIRST), guard(f"{typo}[@sanitize]")))
             why = f"{typo} selects no element in the patched tool, and isn't a single step under the tool"
             self.assertEqual(errs, [self.unproved(1, why)])
         # a path that doesn't end in an attribute test
-        errs, _ = self.deep(self.sanitized(present(S_PATH), guard(f"{S_PATH}/valid")))
+        errs, _ = self.deep(self.sanitized(present(S_FIRST), guard(f"{S_PATH}/valid")))
         why = "its path doesn't end in an attribute test, such as [@sanitize] or [@sanitize='False']"
         self.assertEqual(errs, [self.unproved(1, why)])
         # the switch set to the value it tests for
-        errs, _ = self.deep(self.sanitized(present(S_PATH), guard(f"{S_PATH}[@sanitize='false']")))
+        errs, _ = self.deep(self.sanitized(present(S_FIRST), guard(f"{S_PATH}[@sanitize='false']")))
         self.assertEqual(errs, [])
 
     def test_tool_wide_guard(self):
         # the patched tool has no <options>: adding <options sanitize="False"/> under the tool makes the check fail
         tool_wide = guard("options[@sanitize]", reason="The tool's parameter sanitizing can be switched off.")
-        errs, _ = self.deep(self.sanitized(present(S_PATH), guard(f"{S_PATH}[@sanitize]"), tool_wide))
+        errs, _ = self.deep(self.sanitized(present(S_FIRST), guard(f"{S_PATH}[@sanitize]"), tool_wide))
         self.assertEqual(errs, [])
-        errs, _ = self.deep(self.sanitized(present(S_PATH), guard("./options[@sanitize='0']")))
+        errs, _ = self.deep(self.sanitized(present(S_FIRST), guard("./options[@sanitize='0']")))
         self.assertEqual(errs, [])
         # an added <options> can't meet the step's other predicate, and a deeper step can't be added at all
-        errs, _ = self.deep(self.sanitized(present(S_PATH), guard("options[@mode='x'][@sanitize]")))
+        errs, _ = self.deep(self.sanitized(present(S_FIRST), guard("options[@mode='x'][@sanitize]")))
         why = 'it still passes with <options sanitize="False"/> added under the tool'
         self.assertEqual(errs, [self.unproved(1, why)])
-        errs, _ = self.deep(self.sanitized(present(S_PATH), guard("inputs/options[@sanitize]")))
+        errs, _ = self.deep(self.sanitized(present(S_FIRST), guard("inputs/options[@sanitize]")))
         why = "inputs/options selects no element in the patched tool, and isn't a single step under the tool"
         self.assertEqual(errs, [self.unproved(1, why)])
 
     def test_absent_without_pattern_must_pass_on_the_patched_tool(self):
         off_op = {"replace_element": {**S_OP["replace_element"], "new": S_OFF}}
-        errs, _ = self.deep(self.sanitized(present(S_PATH), guard(f"{S_PATH}[@sanitize]"), ops=[off_op]))
+        errs, _ = self.deep(self.sanitized(present(S_FIRST), guard(f"{S_PATH}[@sanitize]"), ops=[off_op]))
         self.assertEqual(
             errs,
             [
@@ -1257,7 +1302,7 @@ class DeepLintTest(unittest.TestCase):
 
     def test_absent_without_pattern_must_pass_at_the_merge(self):
         off = upstream(merge_commit=self.commits["sanitizer_off"], merge_state="mismatch")
-        checks = (present(S_PATH), guard(f"{S_PATH}[@sanitize]"))
+        checks = (present(S_FIRST), guard(f"{S_PATH}[@sanitize]"))
         errs, _ = self.deep(self.sanitized(*checks, ups=[off]))
         where = f"example/tools#7 merge {self.commits['sanitizer_off'][:11]} (tools/v/v.xml)"
         shown = '<sanitizer sanitize="False" invalid_char="">'

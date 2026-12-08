@@ -461,6 +461,21 @@ def selector_tags(target):
     return names
 
 
+def unindexed_sanitizer(target):
+    """Whether a selector has a step whose tag is sanitizer without [1] as that step's first predicate. Galaxy reads
+    only a parameter's first <sanitizer> child (input_elem.find("sanitizer")), so a present check must select that
+    one; sanitizer[1][@a='v'] is the first sanitizer, when it has a='v'. Names inside predicates ([sanitizer]) aren't
+    steps."""
+    tokens = [t for t in xpath_tokenizer(target) if t != ("", "")]
+    depth = 0
+    for i, (op, tag) in enumerate(tokens):
+        if depth == 0 and tag == "sanitizer" and (i == 0 or tokens[i - 1][0] != "@"):
+            if [t for t in tokens[i + 1 : i + 4]] != [("[", ""), ("", "1"), ("]", "")]:
+                return True
+        depth += {"[": 1, "]": -1}.get(op, 0)
+    return False
+
+
 def _bad_tag(name):
     try:
         etree.Element(name)
@@ -530,6 +545,13 @@ def _lint_checks(data):
                 errs += _lint_selector(f"{where} within", body["within"])
         if "path" not in bad:
             errs += _lint_selector(where, body["path"])
+        if kind == spec.PRESENT:
+            errs += [
+                f"{where}: a param's first <sanitizer> is the only one Galaxy reads: write sanitizer[1] (first predicate)"
+                f" in {field}"
+                for field in ("within", "path")
+                if field in body and field not in bad and unindexed_sanitizer(body[field])
+            ]
         if "pattern" in body and "pattern" not in bad:
             try:
                 re.compile(body["pattern"])
