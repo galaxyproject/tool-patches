@@ -213,6 +213,10 @@ class StaticLintTest(unittest.TestCase):
     def test_op_selector_tag_names(self):
         # a step after one that selects nothing is never compared, so lxml's own parse doesn't see its tag name
         op = BASE["ops"][0]["replace_text"]
+        data = patch(ops=[{"replace_text": {**op, "path": "inputs/param x"}}])
+        self.assertProblem(data, "op 0: whitespace outside a quoted value in selector 'inputs/param x'")
+        add = {"add_element": {"parent": " inputs", "new": "<x/>", "position": "last", "occurrences": 1}}
+        self.assertProblem(patch(ops=[add]), "op 0: whitespace outside a quoted value in selector ' inputs'")
         for path, name in (("inputs/{", "{"), ("inputs/1a", "1a"), ("inputs/param[1a]", "1a")):
             data = patch(ops=[{"replace_text": {**op, "path": path}}])
             self.assertProblem(data, f"op 0: invalid tag name {name!r} in selector {path!r}")
@@ -230,9 +234,10 @@ class StaticLintTest(unittest.TestCase):
             ("after:param/1a", "op 0 position: invalid tag name '1a' in selector 'param/1a'"),
             ("after:param[@type!='data']", "op 0 position: '!=' is not supported by lxml's ElementPath"),
             ("before:param[@1x]", "op 0 position: invalid attribute name '1x' in selector 'param[@1x]'"),
+            ("before:param x", "op 0 position: whitespace outside a quoted value in selector 'param x'"),
         ):
             self.assertProblem(add(position), problem)
-        for position in ("first", "last", "before:param[@name='x']", "after:param[1]"):
+        for position in ("first", "last", "before:param[@name='x']", "after:param[1]", "after:param[@name='a b']"):
             self.assertFalse(any("position" in e for e in checker.lint_patch(add(position))), position)
 
     def test_authored_against_kind_only_in_mixed_file(self):
@@ -535,6 +540,20 @@ class ChecksLintTest(unittest.TestCase):
         # lxml's ElementPath matches nothing with it, even where an XPath reading would match
         tool = engine.parse_fragment('<tool><inputs><param name="x" type="text"><sanitizer/></param></inputs></tool>')
         self.assertEqual(tool.findall(path), [])
+
+    def test_whitespace_outside_quotes(self):
+        # lxml parses these and raises "Empty tag name" only when it evaluates them; [@name = 'x'] works in lxml, but
+        # selectors keep one form
+        for path in ("inputs/param x", "inputs ", " inputs", "inputs/param[@name = 'x']", "inputs/\tparam", "a\nb"):
+            message = f"whitespace outside a quoted value in selector {path!r}"
+            self.assertIn(f"check 0: {message}", self.check_problems(security(guard(path))))
+            self.assertIn(
+                f"check 0 within: {message}", self.check_problems(security(present("validator", within=path)))
+            )
+            self.assertIn(f"op 0: {message}", checker._lint_selector("op 0", path))
+        for path in ("inputs/param[@name='a b']", 'inputs/param[@name="a b"]', 'inputs/param[@name="it\'s x"]'):
+            self.assertEqual(checker._lint_selector("op 0", path), [])
+            self.assertChecksClean(security(guard(path)))
 
     def test_attribute_names(self):
         for path, name in (("inputs/param[@1x]", "1x"), ("inputs/param[@1x='v']/validator", "1x")):

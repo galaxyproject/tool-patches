@@ -491,6 +491,21 @@ def unindexed_sanitizer(target):
     return False
 
 
+def _whitespace_outside_quotes(target):
+    """Whether a selector has white space outside a quoted predicate value ('...' or "..."): lxml raises "Empty tag
+    name" on 'inputs/param x' only when it evaluates it, and accepts [@name = "x"], which selectors don't write so
+    that they keep one form."""
+    quote = None
+    for c in target:
+        if quote:
+            quote = None if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c.isspace():
+            return True
+    return False
+
+
 def _bad_tag(name):
     try:
         etree.Element(name)
@@ -509,12 +524,14 @@ def _bad_attribute(name):
 
 def _lint_selector(where, target):
     """A selector string (an op's path or parent, an add_element position's child path, a check's path or within): not
-    a tool identity attribute, parsable by lxml's ElementPath, without "!=" (which lxml's ElementPath doesn't support:
-    it matches nothing), and every tag name and every attribute name a predicate tests in it one lxml accepts; . or an
-    empty string is the tool root. It is tried on a tool with a child, since lxml checks some tag names (such as "{")
+    a tool identity attribute, without white space outside a quoted value, parsable by lxml's ElementPath, without "!="
+    (which lxml's ElementPath doesn't support: it matches nothing), and every tag name and every attribute name a
+    predicate tests in it one lxml accepts; . or an empty string is the tool root. It is tried on a tool with a child, since lxml checks some tag names (such as "{")
     only when there is an element to compare them with; the names are checked one by one, since a step after one that
     selects nothing is never compared."""
     errs = []
+    if _whitespace_outside_quotes(target):
+        errs.append(f"{where}: whitespace outside a quoted value in selector {target!r}")
     attrs = "|".join(spec.FORBIDDEN_ROOT_ATTRS)
     if re.search(rf"(^|/)\.?/?@({attrs})\b", target):
         errs.append(f"{where}: the selector targets a tool identity attribute")
