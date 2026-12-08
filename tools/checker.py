@@ -127,7 +127,7 @@ def check_outcomes(data, root):
 def proves_the_hole(check):
     """Whether deep lint requires check to fail on each content the file was written for: a check with a pattern, and
     every present check. An absent check without a pattern may pass there: it can guard a guard the fix relies on (an
-    element the ops add, such as a sanitizer, whose attribute a variant could switch it off with)."""
+    element the ops add, such as a sanitizer, that a variant could switch off with an attribute)."""
     kind, body = engine.unpack_check(check)
     return kind == spec.PRESENT or "pattern" in body
 

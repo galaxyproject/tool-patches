@@ -71,6 +71,7 @@ A security file will also carry [`checks`](docs/format.md#checks): what must be 
 - The fix is in the command or a configfile's text (a `replace_text`, or a `replace_element` there): an `absent` check on the vulnerable construct the op removes.
 - The fix is only in the inputs (a validator or sanitizer added to a parameter, or a parameter replaced by a guarded one), and the command reads the same before and after: a `present` check on the guard the op adds. There is nothing to forbid.
 - Both: one check of each type, each for its own hole.
+- The fix relies on a guard a variant could switch off, such as a `<sanitizer>` it adds (Galaxy reads `sanitize` on the sanitizer, and on the tool's own `<options>`): add an `absent` check without a `pattern` on the switch, next to the check for the hole. When the authored content itself has the guard switched off and the ops switch it on, that `absent` check is the check for the hole.
 
 Prefer the check any sound fix passes: deep lint requires upstream's own fix to pass it too.
 
@@ -86,6 +87,11 @@ An `absent` check:
 
    finds nothing on the fix's line, so the check passes there, and still finds the identifier read raw anywhere else, also later on the same line.
 
+An `absent` check without a `pattern`:
+
+1. **Select the switch, not its value**: `inputs//param[@name='sample_name']/sanitizer[@sanitize]` for the sanitizer the fix adds to `sample_name`, `options[@sanitize]` for the tool-wide switch (a `path` is relative to the tool, so this is the tool's own `<options>`, not a select parameter's). The check fails when the path selects any element. `[@sanitize]` matches whatever the value: a selector compares values exactly, and Galaxy reads anything but `true`, `yes`, `on` or `1` (in any case) as off.
+2. **Expect it to pass on the content the file was written for** when that content lacks the guard: it guards the fix, and another check in the file finds the hole. Deep lint requires at least one of the file's checks to fail there.
+
 A `present` check:
 
 1. **Select the guard** the op adds, under the parameter it guards: `inputs//param[@name='sample_name']/validator` (`//` reaches a parameter inside a conditional or section). Narrow it with attribute predicates where that makes it a guard (`validator[@type='regex']`).
@@ -95,7 +101,7 @@ A `present` check:
 Both types:
 
 1. **Write one `reason` sentence** describing the exposure, as an admin should read it ("The input's element identifier reaches the shell unsanitized.", "The sample name has no validator keeping it out of the shell."), never how to exploit it.
-2. **Run `make lint-deep`.** It requires each check to fail on the content the file was written for, and to pass on the patched tool (in a mixed file, also with its compat ops left out, as a Galaxy below their `needed_from` loads it) and on the content at each security `upstream` merge. An `absent` check that the upstream fix trips is too broad: narrow the pattern. A `present` check that the upstream fix fails names a form of guard upstream didn't write: if upstream's guard is sound, pick a pattern both pass. When upstream's merge really leaves the hole open (the PR fixed other holes, not this one), list the check's index in [`provenance.open_upstream`](docs/format.md#open_upstream): deep lint then requires it to fail at the merge, and says when a later merge closes the hole, so the index can be dropped.
+2. **Run `make lint-deep`.** It requires each check (except an `absent` check without a `pattern`) to fail on the content the file was written for, at least one of the file's checks to fail there, and every check to pass on the patched tool (in a mixed file, also with its compat ops left out, as a Galaxy below their `needed_from` loads it) and on the content at each security `upstream` merge. An `absent` check that the upstream fix trips is too broad: narrow the pattern. A `present` check that the upstream fix fails names a form of guard upstream didn't write: if upstream's guard is sound, pick a pattern both pass. When upstream's merge really leaves the hole open (the PR fixed other holes, not this one), list the check's index in [`provenance.open_upstream`](docs/format.md#open_upstream): deep lint then requires it to fail at the merge, and says when a later merge closes the hole, so the index can be dropped.
 
 ## Galaxy versions that read these files
 
