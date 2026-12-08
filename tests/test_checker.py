@@ -210,6 +210,15 @@ class StaticLintTest(unittest.TestCase):
             data = patch(ops=[{"replace_text": {**op, "path": path}}])
             self.assertProblem(data, f"op 0: invalid selector {path!r}")
 
+    def test_op_selector_tag_names(self):
+        # a step after one that selects nothing is never compared, so lxml's own parse doesn't see its tag name
+        op = BASE["ops"][0]["replace_text"]
+        for path, name in (("inputs/{", "{"), ("inputs/1a", "1a"), ("inputs/param[1a]", "1a")):
+            data = patch(ops=[{"replace_text": {**op, "path": path}}])
+            self.assertProblem(data, f"op 0: invalid tag name {name!r} in selector {path!r}")
+        add = {"add_element": {"parent": "inputs/{a}", "new": "<x/>", "position": "last", "occurrences": 1}}
+        self.assertProblem(patch(ops=[add]), "op 0: invalid tag name '{a}' in selector 'inputs/{a}'")
+
     def test_authored_against_kind_only_in_mixed_file(self):
         self.assertProblem(
             patch(provenance={"authored_against": [authored(kind="compat")]}), "kind is only for a mixed file"
@@ -425,6 +434,26 @@ class ChecksLintTest(unittest.TestCase):
         self.assertChecksClean(security(check(path="{urn:x}command")))
         for path in (".", "", "./command", "configfiles/configfile", "outputs/data[@name='out']/filter"):
             self.assertChecksClean(security(check(path=path)))
+
+    def test_selector_tag_names(self):
+        # every tag name a step names, predicates included, is one lxml accepts; attribute names, compared values,
+        # positions and functions aren't tag names
+        for path, name in (("inputs/{", "{"), ("inputs/param/1a", "1a"), ("inputs/param[1a]", "1a")):
+            message = f"invalid tag name {name!r} in selector {path!r}"
+            self.assertCheckProblem(security(check(path=path)), f"check 0: {message}")
+            self.assertCheckProblem(security(guard(path)), f"check 0: {message}")
+            self.assertCheckProblem(security(present("validator", within=path)), f"check 0 within: {message}")
+        for path in (
+            ".//sanitizer[valid][@sanitize]",
+            "inputs/param[1]",
+            "inputs/param[last()-1]",
+            "inputs/param[@name='1a']",
+            "inputs//param[@type!='data']/sanitizer[@sanitize='False']",
+            "inputs/*/param[.='x']",
+            "{urn:x}inputs/{urn:x}param",
+        ):
+            self.assertChecksClean(security(guard(path)))
+            self.assertEqual(checker._lint_selector("op", path), [])
 
     def test_needs_a_content_to_be_evaluated_on(self):
         # a mixed file whose contents are all for its compat unit: its checks would be evaluated on nothing
@@ -1163,8 +1192,8 @@ class DeepLintTest(unittest.TestCase):
         self.assertEqual(
             errs,
             [
-                f"{self.v_where('unguarded')}: no check fails on the content the file was written for; an absent check"
-                " without a pattern guards the fix, and the file needs a check that finds the hole"
+                f"{self.v_where('unguarded')}: no check fails on the content the file was written for: absent checks"
+                " without a pattern may pass there, so the file needs a check that finds the hole"
             ],
         )
         # a check that proves the hole and passes there is reported on its own (the op reads already_applied there)
@@ -1178,6 +1207,42 @@ class DeepLintTest(unittest.TestCase):
                 " '<sanitizer invalid_char=\"\">'",
             ],
         )
+
+    def unproved(self, i, why):
+        return (
+            f"{self.v_where('unguarded')}: check {i} passes on the content the file was written for and can't be proved"
+            f" to fail: {why}"
+        )
+
+    def test_guard_must_be_proved_able_to_fail(self):
+        # a misspelt parameter name, or attribute in its predicate: the guard selects nothing anywhere, and no switch
+        # set on what the rest of its path selects can make it fail
+        for typo in ("inputs//param[@name='sample_nmae']/sanitizer", "inputs//param[@nmae='sample_name']/sanitizer"):
+            errs, _ = self.deep(self.sanitized(present(S_PATH), guard(f"{typo}[@sanitize]")))
+            why = f"{typo} selects no element in the patched tool, and isn't a single step under the tool"
+            self.assertEqual(errs, [self.unproved(1, why)])
+        # a path that doesn't end in an attribute test
+        errs, _ = self.deep(self.sanitized(present(S_PATH), guard(f"{S_PATH}/valid")))
+        why = "its path doesn't end in an attribute test, such as [@sanitize] or [@sanitize='False']"
+        self.assertEqual(errs, [self.unproved(1, why)])
+        # the switch set to the value it tests for
+        errs, _ = self.deep(self.sanitized(present(S_PATH), guard(f"{S_PATH}[@sanitize='false']")))
+        self.assertEqual(errs, [])
+
+    def test_tool_wide_guard(self):
+        # the patched tool has no <options>: adding <options sanitize="False"/> under the tool makes the check fail
+        tool_wide = guard("options[@sanitize]", reason="The tool's parameter sanitizing can be switched off.")
+        errs, _ = self.deep(self.sanitized(present(S_PATH), guard(f"{S_PATH}[@sanitize]"), tool_wide))
+        self.assertEqual(errs, [])
+        errs, _ = self.deep(self.sanitized(present(S_PATH), guard("./options[@sanitize='0']")))
+        self.assertEqual(errs, [])
+        # an added <options> can't meet the step's other predicate, and a deeper step can't be added at all
+        errs, _ = self.deep(self.sanitized(present(S_PATH), guard("options[@mode='x'][@sanitize]")))
+        why = 'it still passes with <options sanitize="False"/> added under the tool'
+        self.assertEqual(errs, [self.unproved(1, why)])
+        errs, _ = self.deep(self.sanitized(present(S_PATH), guard("inputs/options[@sanitize]")))
+        why = "inputs/options selects no element in the patched tool, and isn't a single step under the tool"
+        self.assertEqual(errs, [self.unproved(1, why)])
 
     def test_absent_without_pattern_must_pass_on_the_patched_tool(self):
         off_op = {"replace_element": {**S_OP["replace_element"], "new": S_OFF}}

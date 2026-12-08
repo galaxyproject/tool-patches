@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from xml.etree.ElementPath import xpath_tokenizer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -124,12 +125,49 @@ def check_outcomes(data, root):
     return {i: engine.check_outcome(root, check) for i, check in enumerate(data.get("checks") or [])}
 
 
-def proves_the_hole(check):
-    """Whether deep lint requires check to fail on each content the file was written for: a check with a pattern, and
-    every present check. An absent check without a pattern may pass there: it can guard a guard the fix relies on (an
-    element the ops add, such as a sanitizer, that a variant could switch off with an attribute)."""
+def is_guard(check):
+    """Whether check is an absent check without a pattern. Deep lint lets such a check pass on a content the file was
+    written for, where every other check must fail: it can guard a guard the fix relies on (an element the ops add,
+    such as a sanitizer, that a variant could switch off with an attribute). It must then be proved able to fail
+    (guard_proof)."""
     kind, body = engine.unpack_check(check)
-    return kind == spec.PRESENT or "pattern" in body
+    return kind == spec.ABSENT and "pattern" not in body
+
+
+# The attribute test a guard's path ends in, [@a] or [@a='v'] (either quote), and a single step under the tool root.
+_SWITCH = re.compile(r"\[\s*@([A-Za-z_][\w.-]*)\s*(?:=\s*(?:'([^']*)'|\"([^\"]*)\")\s*)?\]$")
+_ROOT_STEP = re.compile(r"(?:\./)?([A-Za-z_][\w.-]*)(?:\[[^/]*\])?")
+
+
+def guard_proof(check, patched):
+    """None when a guard check (is_guard) is proved able to fail on patched (a patched tool, expanded), else why it
+    isn't. Its path must end in an attribute test, [@a] or [@a='v']; without that one test the path, P, selects the
+    elements to switch. Where P selects elements in patched, setting a on all of them (to False for [@a], to v for
+    [@a='v']) must make the check fail; where P selects none and is a single step under the tool, such as options,
+    adding <step a="False"/> (or v) under the tool must. Anything else isn't proved: such a check must fail on the
+    contents the file was written for, like any other."""
+    path = engine.unpack_check(check)[1]["path"]
+    m = _SWITCH.search(path)
+    base = path[: m.start()] if m else ""
+    if not m or not base or base.endswith("/"):
+        return "its path doesn't end in an attribute test, such as [@sanitize] or [@sanitize='False']"
+    attr = m.group(1)
+    value = next((v for v in m.group(2, 3) if v is not None), "False")
+    work = copy.deepcopy(patched)
+    sites = engine.find(work, base)
+    step = _ROOT_STEP.fullmatch(base)
+    if sites:
+        for site in sites:
+            site.set(attr, value)
+        mutation = f'{attr}="{value}" set on what {base} selects'
+    elif step:
+        etree.SubElement(work, step.group(1), {attr: value})
+        mutation = f'<{step.group(1)} {attr}="{value}"/> added under the tool'
+    else:
+        return f"{base} selects no element in the patched tool, and isn't a single step under the tool"
+    if engine.check_outcome(work, check)[0]:
+        return f"it still passes with {mutation}"
+    return None
 
 
 def evaluate_file(data, root, tool_path=None, galaxy_series=None, with_model=True, kind=None):
@@ -406,10 +444,36 @@ def _lint_provenance(prov, data):
     return errs
 
 
+def selector_tags(target):
+    """The tag names a selector's steps name, in order, predicates included ([valid]): ElementPath's tokens, without
+    attribute names, compared values, positions ([1], last()-1) and function names."""
+    tokens = [t for t in xpath_tokenizer(target) if t != ("", "")]
+    names, depth = [], 0
+    for i, (op, tag) in enumerate(tokens):
+        depth += {"[": 1, "]": -1}.get(op, 0)
+        if not tag:
+            continue
+        before = tokens[i - 1][0] if i else ""
+        after = tokens[i + 1][0] if i + 1 < len(tokens) else ""
+        if before in ("@", "=", "!=") or after == "()" or (depth and re.fullmatch(r"-?\d+", tag)):
+            continue
+        names.append(tag)
+    return names
+
+
+def _bad_tag(name):
+    try:
+        etree.Element(name)
+    except ValueError:
+        return True
+    return False
+
+
 def _lint_selector(where, target):
-    """A selector string (an op's path or parent, a check's path): not a tool identity attribute, and parsable by
-    lxml's ElementPath; . or an empty string is the tool root. It is tried on a tool with a child, since lxml checks
-    some tag names (such as "{") only when there is an element to compare them with."""
+    """A selector string (an op's path or parent, a check's path or within): not a tool identity attribute, parsable
+    by lxml's ElementPath, and every tag name in it one lxml accepts; . or an empty string is the tool root. It is tried
+    on a tool with a child, since lxml checks some tag names (such as "{") only when there is an element to compare
+    them with; the tag names are checked one by one, since a step after one that selects nothing is never compared."""
     errs = []
     attrs = "|".join(spec.FORBIDDEN_ROOT_ATTRS)
     if re.search(rf"(^|/)\.?/?@({attrs})\b", target):
@@ -418,7 +482,10 @@ def _lint_selector(where, target):
         if target not in (".", ""):
             etree.fromstring("<tool><x/></tool>").findall(target)
     except (SyntaxError, KeyError, ValueError) as e:
-        errs.append(f"{where}: invalid selector {target!r}: {e}")
+        return [*errs, f"{where}: invalid selector {target!r}: {e}"]
+    errs += [
+        f"{where}: invalid tag name {name!r} in selector {target!r}" for name in selector_tags(target) if _bad_tag(name)
+    ]
     return errs
 
 
@@ -824,23 +891,25 @@ def deep_lint(data, contents, record=None):
 
 
 def checks_authored_problems(where, data, root):
-    """Deep lint of the checks on a content the file was written for (root, expanded): each check that proves the hole
-    (proves_the_hole) fails on it, since the hole is there, and at least one of the file's checks does; every check
-    passes on the tool Galaxy loads from it with every unit of the file applied and, for a mixed file with compat ops,
-    on the tool with its compat unit left out, which a Galaxy below the compat ops' needed_from loads (so a check can't
-    pass only because a compat op ran)."""
+    """Deep lint of the checks on a content the file was written for (root, expanded): each check fails on it, since
+    the hole is there, except a guard (is_guard), which may pass there when guard_proof proves it can fail on the
+    patched tool; at least one of the file's checks fails on it. Every check passes on the tool Galaxy loads from it
+    with every unit of the file applied and, for a mixed file with compat ops, on the tool with its compat unit left
+    out, which a Galaxy below the compat ops' needed_from loads (so a check can't pass only because a compat op ran)."""
+    checks = data["checks"]
     authored = check_outcomes(data, root)
-    errs = [
-        _check_message(where, data, i, "authored", shown)
-        for i, (ok, shown) in authored.items()
-        if ok and proves_the_hole(data["checks"][i])
-    ]
-    if not errs and all(ok for ok, _ in authored.values()):
-        errs.append(
-            f"{where}: no check fails on the content the file was written for; an absent check without a pattern"
-            " guards the fix, and the file needs a check that finds the hole"
-        )
-    patched = check_outcomes(data, loaded_root(data, root))
+    loaded = loaded_root(data, root)
+    passing = [i for i, (ok, _) in authored.items() if ok]
+    errs = [_check_message(where, data, i, "authored", authored[i][1]) for i in passing if not is_guard(checks[i])]
+    if not errs and len(passing) == len(authored):
+        errs.append(f"{where}: {NO_FAILING_CHECK}")
+    for i in passing:
+        why = guard_proof(checks[i], loaded) if is_guard(checks[i]) else None
+        if why:
+            errs.append(
+                f"{where}: check {i} passes on the content the file was written for and can't be proved to fail: {why}"
+            )
+    patched = check_outcomes(data, loaded)
     errs += [_check_message(where, data, i, "patched", shown) for i, (ok, shown) in patched.items() if not ok]
     if data.get("kind") == spec.MIXED and unit_ops(data, spec.COMPAT):
         for i, (ok, shown) in check_outcomes(data, loaded_root(data, root, skip=(spec.COMPAT,))).items():
@@ -861,6 +930,11 @@ def checks_merge_problems(where, data, root):
     ]
 
 
+# The file-level rule on a content the file was written for (checks_authored_problems).
+NO_FAILING_CHECK = (
+    "no check fails on the content the file was written for: absent checks without a pattern may pass there, so the"
+    " file needs a check that finds the hole"
+)
 # How deep lint words a broken rule, by check type (an absent check without a pattern has its own wording):
 # authored (the check passes on a content the file was written for), patched and without_compat (it fails on the patched
 # tool, with or without the compat ops), merge (it fails at an upstream merge) and open (a check provenance.open_upstream
