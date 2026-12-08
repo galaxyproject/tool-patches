@@ -452,7 +452,8 @@ def _tokens(target):
 
 def selector_tags(target):
     """The tag names a selector's steps name, in order, predicates included ([valid]): ElementPath's tokens, without
-    attribute names, compared values, positions ([1], last()-1) and function names."""
+    attribute names, compared values, positions ([1], last()-1) and function names. lxml's ElementPath checks no
+    name once "{" is refused: a name lxml refuses as an element's (inputs/9x) matches nothing."""
     tokens = _tokens(target)
     names, depth = [], 0
     for i, (op, tag) in enumerate(tokens):
@@ -468,7 +469,8 @@ def selector_tags(target):
 
 
 def selector_attributes(target):
-    """The attribute names a selector's predicates test ([@name], [@name='v']), in order."""
+    """The attribute names a selector's predicates test ([@name], [@name='v']), in order. lxml's ElementPath checks
+    none once "{" is refused: one lxml refuses to set ([@9x]) matches nothing."""
     tokens = _tokens(target)
     return [tag for i, (_, tag) in enumerate(tokens) if tag and i and tokens[i - 1][0] == "@"]
 
@@ -535,11 +537,10 @@ def _bad_attribute(name):
 
 def _lint_selector(where, target):
     """A selector string (an op's path or parent, an add_element position's child path, a check's path or within): not
-    a tool identity attribute, without white space or "{" outside a quoted value, parsable by lxml's ElementPath, without "!="
-    (which lxml's ElementPath doesn't support: it matches nothing), and every tag name and every attribute name a
-    predicate tests in it one lxml accepts; . or an empty string is the tool root. It is tried on a tool with a child, since lxml checks some tag names (such as "{")
-    only when there is an element to compare them with; the names are checked one by one, since a step after one that
-    selects nothing is never compared."""
+    a tool identity attribute, without white space or "{" outside a quoted value, parsable by lxml's ElementPath,
+    without "!=" (which lxml's ElementPath doesn't support: it matches nothing), and every tag name and every attribute
+    name a predicate tests in it one lxml accepts; . or an empty string is the tool root. The names are checked one by
+    one, since lxml's ElementPath checks none of them (one it refuses just matches nothing)."""
     errs = []
     if _whitespace_outside_quotes(target):
         errs.append(f"{where}: whitespace outside a quoted value in selector {target!r}")
@@ -664,7 +665,11 @@ def _lint_op(i, op):
         if pos not in ("first", "last") and not re.fullmatch(r"(before|after):\S.*", str(pos)):
             errs.append(f"op {i}: position must be first, last, before:<child path> or after:<child path>")
         elif pos not in ("first", "last"):
-            errs += _lint_selector(f"op {i} position", pos.partition(":")[2])
+            child = pos.partition(":")[2]
+            child_errs = _lint_selector(f"op {i} position", child)
+            if not child_errs and _GALAXY_ROOT_SELF.match(child.strip()):  # (the parent itself: no child)
+                child_errs = [f"op {i}: position must be first, last, before:<child path> or after:<child path>"]
+            errs += child_errs
     for fk in ("old", "new"):
         if kind == "replace_text" or fk not in body:
             continue

@@ -242,6 +242,12 @@ class StaticLintTest(unittest.TestCase):
             self.assertProblem(add(position), problem)
         for position in ("first", "last", "before:param[@name='x']", "after:param[1]", "after:param[@name='a b']"):
             self.assertFalse(any("position" in e for e in checker.lint_patch(add(position))), position)
+        # the parent itself is no child to insert next to
+        for position in ("before:.", "after:.[@a]", "before:[1]"):
+            self.assertProblem(
+                add(position), "op 0: position must be first, last, before:<child path> or after:<child path>"
+            )
+        self.assertFalse(any("position" in e for e in checker.lint_patch(add("after:./param"))))
 
     def test_authored_against_kind_only_in_mixed_file(self):
         self.assertProblem(
