@@ -219,6 +219,22 @@ class StaticLintTest(unittest.TestCase):
         add = {"add_element": {"parent": "inputs/{a}", "new": "<x/>", "position": "last", "occurrences": 1}}
         self.assertProblem(patch(ops=[add]), "op 0: invalid tag name '{a}' in selector 'inputs/{a}'")
 
+    def test_position_child_selector(self):
+        # the child path of before:/after: is validated as op paths are
+        def add(position):
+            body = {"parent": "inputs", "new": '<param name="y" type="text"/>', "position": position, "occurrences": 1}
+            return patch(ops=[{"add_element": body}])
+
+        for position, problem in (
+            ("before:param[", "op 0 position: invalid selector 'param['"),
+            ("after:param/1a", "op 0 position: invalid tag name '1a' in selector 'param/1a'"),
+            ("after:param[@type!='data']", "op 0 position: '!=' is not supported by lxml's ElementPath"),
+            ("before:param[@1x]", "op 0 position: invalid attribute name '1x' in selector 'param[@1x]'"),
+        ):
+            self.assertProblem(add(position), problem)
+        for position in ("first", "last", "before:param[@name='x']", "after:param[1]"):
+            self.assertFalse(any("position" in e for e in checker.lint_patch(add(position))), position)
+
     def test_authored_against_kind_only_in_mixed_file(self):
         self.assertProblem(
             patch(provenance={"authored_against": [authored(kind="compat")]}), "kind is only for a mixed file"
@@ -492,12 +508,44 @@ class ChecksLintTest(unittest.TestCase):
             "inputs/param[1]",
             "inputs/param[last()-1]",
             "inputs/param[@name='1a']",
-            "inputs//param[@type!='data']/sanitizer[@sanitize='False']",
+            "inputs//param[@type='text']/sanitizer[@sanitize='False']",
+            "inputs/param[@name='a!=b']",
+            "inputs/param[@{urn:x}name]",
             "inputs/*/param[.='x']",
             "{urn:x}inputs/{urn:x}param",
         ):
             self.assertChecksClean(security(guard(path)))
             self.assertEqual(checker._lint_selector("op", path), [])
+
+    def test_selector_that_doesnt_tokenize(self):
+        # lxml's parse accepts these where the step before selects nothing; ElementPath's tokenizer refuses the prefix
+        for path, prefix in (("inputs/{urn:x}a!b:c", "b"), ("inputs/param[@x:y]", "x")):
+            message = f"invalid selector {path!r}: prefix {prefix!r} not found in prefix map"
+            self.assertEqual(self.check_problems(security(check(path=path))), [f"check 0: {message}"])
+            self.assertEqual(
+                self.check_problems(security(present("validator", within=path))), [f"check 0 within: {message}"]
+            )
+
+    def test_not_equal_refused(self):
+        path = "inputs//param[@type!='data']/sanitizer[1]"
+        message = f"'!=' is not supported by lxml's ElementPath (it matches nothing): {path}"
+        self.assertEqual(self.check_problems(security(present(path))), [f"check 0: {message}"])
+        self.assertEqual(self.check_problems(security(guard(path))), [f"check 0: {message}"])
+        self.assertEqual(checker._lint_selector("op 0", path), [f"op 0: {message}"])
+        # lxml's ElementPath matches nothing with it, even where an XPath reading would match
+        tool = engine.parse_fragment('<tool><inputs><param name="x" type="text"><sanitizer/></param></inputs></tool>')
+        self.assertEqual(tool.findall(path), [])
+
+    def test_attribute_names(self):
+        for path, name in (("inputs/param[@1x]", "1x"), ("inputs/param[@1x='v']/validator", "1x")):
+            message = f"invalid attribute name {name!r} in selector {path!r}"
+            self.assertEqual(self.check_problems(security(guard(path))), [f"check 0: {message}"])
+            self.assertEqual(checker._lint_selector("op 0", path), [f"op 0: {message}"])
+        # "{" is refused by lxml's own parse where the step before selects something, by this rule where it doesn't
+        self.assertEqual(
+            checker._lint_selector("op 0", "inputs/param[@{]"),
+            ["op 0: invalid attribute name '{' in selector 'inputs/param[@{]'"],
+        )
 
     def test_needs_a_content_to_be_evaluated_on(self):
         # a mixed file whose contents are all for its compat unit: its checks would be evaluated on nothing

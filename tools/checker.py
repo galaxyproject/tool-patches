@@ -444,10 +444,16 @@ def _lint_provenance(prov, data):
     return errs
 
 
+def _tokens(target):
+    """ElementPath's tokens of a selector, without white space; raises SyntaxError (or KeyError, ValueError) on one it
+    can't tokenize, such as a prefix without a namespace map."""
+    return [t for t in xpath_tokenizer(target) if t != ("", "")]
+
+
 def selector_tags(target):
     """The tag names a selector's steps name, in order, predicates included ([valid]): ElementPath's tokens, without
     attribute names, compared values, positions ([1], last()-1) and function names."""
-    tokens = [t for t in xpath_tokenizer(target) if t != ("", "")]
+    tokens = _tokens(target)
     names, depth = [], 0
     for i, (op, tag) in enumerate(tokens):
         depth += {"[": 1, "]": -1}.get(op, 0)
@@ -461,12 +467,21 @@ def selector_tags(target):
     return names
 
 
+def selector_attributes(target):
+    """The attribute names a selector's predicates test ([@name], [@name='v']), in order."""
+    tokens = _tokens(target)
+    return [tag for i, (_, tag) in enumerate(tokens) if tag and i and tokens[i - 1][0] == "@"]
+
+
 def unindexed_sanitizer(target):
     """Whether a selector has a step whose tag is sanitizer without [1] as that step's first predicate. Galaxy reads
     only a parameter's first <sanitizer> child (input_elem.find("sanitizer")), so a present check must select that
     one; sanitizer[1][@a='v'] is the first sanitizer, when it has a='v'. Names inside predicates ([sanitizer]) aren't
-    steps."""
-    tokens = [t for t in xpath_tokenizer(target) if t != ("", "")]
+    steps. A selector that doesn't tokenize has none (selector lint refuses it)."""
+    try:
+        tokens = _tokens(target)
+    except (SyntaxError, KeyError, ValueError):
+        return False
     depth = 0
     for i, (op, tag) in enumerate(tokens):
         if depth == 0 and tag == "sanitizer" and (i == 0 or tokens[i - 1][0] != "@"):
@@ -484,11 +499,21 @@ def _bad_tag(name):
     return False
 
 
+def _bad_attribute(name):
+    try:
+        etree.Element("x").set(name, "")
+    except ValueError:
+        return True
+    return False
+
+
 def _lint_selector(where, target):
-    """A selector string (an op's path or parent, a check's path or within): not a tool identity attribute, parsable
-    by lxml's ElementPath, and every tag name in it one lxml accepts; . or an empty string is the tool root. It is tried
-    on a tool with a child, since lxml checks some tag names (such as "{") only when there is an element to compare
-    them with; the tag names are checked one by one, since a step after one that selects nothing is never compared."""
+    """A selector string (an op's path or parent, an add_element position's child path, a check's path or within): not
+    a tool identity attribute, parsable by lxml's ElementPath, without "!=" (which lxml's ElementPath doesn't support:
+    it matches nothing), and every tag name and every attribute name a predicate tests in it one lxml accepts; . or an
+    empty string is the tool root. It is tried on a tool with a child, since lxml checks some tag names (such as "{")
+    only when there is an element to compare them with; the names are checked one by one, since a step after one that
+    selects nothing is never compared."""
     errs = []
     attrs = "|".join(spec.FORBIDDEN_ROOT_ATTRS)
     if re.search(rf"(^|/)\.?/?@({attrs})\b", target):
@@ -496,10 +521,18 @@ def _lint_selector(where, target):
     try:
         if target not in (".", ""):
             etree.fromstring("<tool><x/></tool>").findall(target)
+        tokens = _tokens(target)
     except (SyntaxError, KeyError, ValueError) as e:
         return [*errs, f"{where}: invalid selector {target!r}: {e}"]
+    if any(op == "!=" for op, _ in tokens):
+        errs.append(f"{where}: '!=' is not supported by lxml's ElementPath (it matches nothing): {target}")
     errs += [
         f"{where}: invalid tag name {name!r} in selector {target!r}" for name in selector_tags(target) if _bad_tag(name)
+    ]
+    errs += [
+        f"{where}: invalid attribute name {name!r} in selector {target!r}"
+        for name in selector_attributes(target)
+        if _bad_attribute(name)
     ]
     return errs
 
@@ -598,6 +631,8 @@ def _lint_op(i, op):
         pos = body["position"]
         if pos not in ("first", "last") and not re.fullmatch(r"(before|after):\S.*", str(pos)):
             errs.append(f"op {i}: position must be first, last, before:<child path> or after:<child path>")
+        elif pos not in ("first", "last"):
+            errs += _lint_selector(f"op {i} position", pos.partition(":")[2])
     for fk in ("old", "new"):
         if kind == "replace_text" or fk not in body:
             continue
