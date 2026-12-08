@@ -71,12 +71,13 @@ COLLECTION_KEYS = {"name", "version", "format_version", "digest"}
 # checks (docs/format.md#checks): what must be absent from, or present in, the tool Galaxy loads, for a security file
 # with ops or a mixed file's security unit. Each check is a mapping with one check-type key. Its body's keys are
 # written in CHECK_ORDER: within (an ops selector, present only: path is then relative to each element it selects),
-# path (an ops selector), pattern (a Python regular expression, re.search; optional for present) and reason.
+# path (an ops selector), pattern (a Python regular expression, re.search; optional for both types: without it, a check
+# reads whether its path selects an element) and reason.
 ABSENT, PRESENT = "absent", "present"
 CHECK_TYPES = (ABSENT, PRESENT)
 CHECK_ORDER = ("within", "path", "pattern", "reason")
 CHECK_FIELDS = {ABSENT: ("path", "pattern", "reason"), PRESENT: CHECK_ORDER}  # the keys each type may have
-CHECK_REQUIRED = {ABSENT: ("path", "pattern", "reason"), PRESENT: ("path", "reason")}  # and must have
+CHECK_REQUIRED = {ABSENT: ("path", "reason"), PRESENT: ("path", "reason")}  # and must have
 # The authored_against contents and upstream entries a file's checks are evaluated on: those of the whole file (no
 # kind) and those of its security unit.
 CHECKED_KINDS = (None, SECURITY)

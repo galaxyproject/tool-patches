@@ -124,6 +124,14 @@ def check_outcomes(data, root):
     return {i: engine.check_outcome(root, check) for i, check in enumerate(data.get("checks") or [])}
 
 
+def proves_the_hole(check):
+    """Whether deep lint requires check to fail on each content the file was written for: a check with a pattern, and
+    every present check. An absent check without a pattern may pass there: it can guard a guard the fix relies on (an
+    element the ops add, such as a sanitizer, whose attribute a variant could switch it off with)."""
+    kind, body = engine.unpack_check(check)
+    return kind == spec.PRESENT or "pattern" in body
+
+
 def evaluate_file(data, root, tool_path=None, galaxy_series=None, with_model=True, kind=None):
     """Evaluate a patch file on an expanded tool root: state, per-op states, and on applied content whether apply is
     idempotent, the selectors match the same node counts afterwards and the parameter model is unchanged. With kind,
@@ -816,13 +824,22 @@ def deep_lint(data, contents, record=None):
 
 
 def checks_authored_problems(where, data, root):
-    """Deep lint of the checks on a content the file was written for (root, expanded): each check fails on it, since
-    the hole is there, and passes on the tool Galaxy loads from it with every unit of the file applied and, for a mixed
-    file with compat ops, on the tool with its compat unit left out, which a Galaxy below the compat ops' needed_from
-    loads (so a check can't pass only because a compat op ran)."""
+    """Deep lint of the checks on a content the file was written for (root, expanded): each check that proves the hole
+    (proves_the_hole) fails on it, since the hole is there, and at least one of the file's checks does; every check
+    passes on the tool Galaxy loads from it with every unit of the file applied and, for a mixed file with compat ops,
+    on the tool with its compat unit left out, which a Galaxy below the compat ops' needed_from loads (so a check can't
+    pass only because a compat op ran)."""
+    authored = check_outcomes(data, root)
     errs = [
-        _check_message(where, data, i, "authored", shown) for i, (ok, shown) in check_outcomes(data, root).items() if ok
+        _check_message(where, data, i, "authored", shown)
+        for i, (ok, shown) in authored.items()
+        if ok and proves_the_hole(data["checks"][i])
     ]
+    if not errs and all(ok for ok, _ in authored.values()):
+        errs.append(
+            f"{where}: no check fails on the content the file was written for; an absent check without a pattern"
+            " guards the fix, and the file needs a check that finds the hole"
+        )
     patched = check_outcomes(data, loaded_root(data, root))
     errs += [_check_message(where, data, i, "patched", shown) for i, (ok, shown) in patched.items() if not ok]
     if data.get("kind") == spec.MIXED and unit_ops(data, spec.COMPAT):
@@ -844,9 +861,11 @@ def checks_merge_problems(where, data, root):
     ]
 
 
-# How deep lint words a broken rule, by check type: authored (the check passes on a content the file was written for),
-# patched and without_compat (it fails on the patched tool, with or without the compat ops), merge (it fails at an
-# upstream merge) and open (a check provenance.open_upstream lists passes at an upstream merge).
+# How deep lint words a broken rule, by check type (an absent check without a pattern has its own wording):
+# authored (the check passes on a content the file was written for), patched and without_compat (it fails on the patched
+# tool, with or without the compat ops), merge (it fails at an upstream merge) and open (a check provenance.open_upstream
+# lists passes at an upstream merge).
+_ABSENT_PATH = "absent without pattern"
 _CHECK_MESSAGES = {
     spec.ABSENT: {
         "authored": "doesn't match the content the file was written for",
@@ -854,6 +873,12 @@ _CHECK_MESSAGES = {
         "without_compat": "matches the patched tool without its compat ops",
         "merge": "matches the merged content",
         "open": "isn't open upstream any more (it doesn't match the merged content): drop it from open_upstream",
+    },
+    _ABSENT_PATH: {
+        "patched": "selects an element in the patched tool",
+        "without_compat": "selects an element in the patched tool without its compat ops",
+        "merge": "selects an element in the merged content",
+        "open": "isn't open upstream any more (it selects no element in the merged content): drop it from open_upstream",
     },
     spec.PRESENT: {
         "authored": "already finds its guard in the content the file was written for",
@@ -866,12 +891,16 @@ _CHECK_MESSAGES = {
 
 
 def _check_message(where, data, i, rule, shown):
-    """A deep-lint problem with check i, and what it shows: the text an absent check matches, what a present check
-    finds where it shouldn't, or the element of within under which it finds nothing."""
-    kind, _ = engine.unpack_check(data["checks"][i])
-    message = f"{where}: check {i} {_CHECK_MESSAGES[kind][rule]}"
+    """A deep-lint problem with check i, and what it shows: the text an absent check matches, the element an absent
+    check without a pattern selects, what a present check finds where it shouldn't, or the element of within under
+    which it finds nothing."""
+    kind, body = engine.unpack_check(data["checks"][i])
+    wording = _ABSENT_PATH if kind == spec.ABSENT and "pattern" not in body else kind
+    message = f"{where}: check {i} {_CHECK_MESSAGES[wording][rule]}"
     if not shown or rule == "open":
         return message
+    if wording == _ABSENT_PATH:
+        return f"{message}: {shown[0]}"
     return f"{message} under {shown[0]}" if kind == spec.PRESENT and rule != "authored" else f"{message}: {shown[0]!r}"
 
 

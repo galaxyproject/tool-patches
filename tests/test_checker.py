@@ -85,6 +85,11 @@ def check(path="command", pattern=r"(?<!')\$input\b", reason="The input's path r
     return {"absent": {"path": path, "pattern": pattern, "reason": reason}}
 
 
+def guard(path, reason="The sample name's sanitizer can be switched off."):
+    """An absent check without a pattern: it fails when its path selects any element."""
+    return {"absent": {"path": path, "reason": reason}}
+
+
 def present(path, pattern=None, within=None, reason="The sample name has no validator keeping it out of the shell."):
     body = {"within": within, "path": path, "pattern": pattern, "reason": reason}
     return {"present": {k: v for k, v in body.items() if v is not None}}
@@ -377,6 +382,17 @@ class ChecksLintTest(unittest.TestCase):
         for body in ({"path": "validator"}, {"reason": "r"}, {**present("validator")["present"], "flags": "i"}):
             self.assertCheckProblem(security({"present": body}), message)
 
+    def test_absent_without_pattern(self):
+        self.assertChecksClean(security(guard("inputs//param[@name='sample_name']/sanitizer[@sanitize]")))
+        self.assertChecksClean(security(guard("options[@sanitize]"), check()))
+        message = "check 0 absent: fields must be ['path', 'pattern', 'reason'] (pattern optional)"
+        for body in ({"reason": "r"}, {"path": "command"}, {**guard("command")["absent"], "flags": "i"}):
+            self.assertCheckProblem(security({"absent": body}), message)
+        within = {"within": ".", **guard("command")["absent"]}
+        self.assertCheckProblem(security({"absent": within}), "check 0: within is only for present checks")
+        self.assertCheckProblem(security(guard("sanitizer[")), "check 0: invalid selector 'sanitizer['")
+        self.assertCheckProblem(security(guard("command", reason="TODO")), "check 0: reason must be a non-empty")
+
     def test_pattern_non_empty(self):
         self.assertCheckProblem(security(check(pattern="")), "check 0: pattern must be non-empty")
         self.assertCheckProblem(security(present("validator", "")), "check 0: pattern must be non-empty")
@@ -511,6 +527,12 @@ GUARDED = UNGUARDED.replace(
     '<param name="sample_name" type="text"><validator type="regex">^[A-Za-z0-9_.-]+$</validator></param>',
 )
 
+# The made-up tool's text parameter with a sanitizer, whose rules are its attributes and children.
+SANITIZED_PARAM = UNGUARDED.replace(
+    '<param name="sample_name" type="text"/>',
+    '<param name="sample_name" type="text"><sanitizer invalid_char=""/></param>',
+)
+
 
 class CheckEvaluationTest(unittest.TestCase):
     def outcome(self, xml, check):
@@ -640,6 +662,30 @@ class CheckEvaluationTest(unittest.TestCase):
     def test_absent_reads_a_negated_element(self):
         negated = GUARDED.replace('<validator type="regex">', '<validator type="regex" negate="true">')
         self.assertEqual(self.hits(negated, check(path="inputs/param/validator", pattern=r"\+\$$")), ["+$"])
+        self.assertEqual(
+            self.hits(negated, guard("inputs/param/validator")), ['<validator type="regex" negate="true">']
+        )
+
+    def test_absent_without_pattern(self):
+        # fails when its path selects any element, showing each one's start tag; passes when it selects none
+        sanitize = guard("inputs//param[@name='sample_name']/sanitizer[@sanitize]")
+        self.assertEqual(self.hits(SANITIZED_PARAM, sanitize), [])
+        self.assertEqual(self.hits(UNGUARDED, sanitize), [])
+        # whatever the value: an attribute test is exact, Galaxy's reading of sanitize isn't
+        for value in ("False", "no", "0", "True"):
+            off = SANITIZED_PARAM.replace("<sanitizer ", f'<sanitizer sanitize="{value}" ')
+            self.assertEqual(self.hits(off, sanitize), [f'<sanitizer sanitize="{value}" invalid_char="">'])
+        self.assertEqual(self.hits(SANITIZED_PARAM, guard("inputs/param")), ['<param name="sample_name" type="text">'])
+
+    def test_absent_without_pattern_tool_wide(self):
+        # a path is relative to the tool, so options[@sanitize] reads <tool>'s own <options>, not a select's
+        tool_wide = guard("options[@sanitize]", reason="The tool's parameter sanitizing can be switched off.")
+        select = SANITIZED_PARAM.replace(
+            "</inputs>", '<param name="mode" type="select"><options sanitize="False"/></param></inputs>'
+        )
+        self.assertEqual(self.hits(select, tool_wide), [])
+        off = SANITIZED_PARAM.replace("<tool>", '<tool><options sanitize="false"/>')
+        self.assertEqual(self.hits(off, tool_wide), ['<options sanitize="false">'])
 
 
 def write_collection(root, files):
@@ -824,6 +870,20 @@ class LayoutTest(unittest.TestCase):
             ["provenance: keys must be in the order ['authored_against', 'open_upstream']"],
         )
 
+    def test_absent_check_without_pattern_layout(self):
+        reason = "The tool's parameter sanitizing can be switched off."
+        data = security({"absent": {"reason": reason, "path": "options[@sanitize]"}})
+        text = patch_yaml.dump(data)
+        self.assertEqual(checker.yaml.safe_load(text), data)
+        self.assertEqual(patch_yaml.layout_problems(text), [])
+        self.assertIn(f"checks:\n- absent:\n    path: options[@sanitize]\n    reason: {reason}\n", text)
+        swapped = text.replace(
+            f"    path: options[@sanitize]\n    reason: {reason}\n",
+            f"    reason: {reason}\n    path: options[@sanitize]\n",
+        )
+        self.assertEqual(checker.yaml.safe_load(swapped), data)
+        self.assertEqual(patch_yaml.layout_problems(swapped), ["check 0: keys must be in the order ['path', 'reason']"])
+
     def test_present_check_layout(self):
         body = {"reason": "The sample name has no validator.", "path": "validator", "within": ".//param[@type='text']"}
         data = security({"present": body})
@@ -863,6 +923,12 @@ V_TOOL = f"""<tool id="v" name="v" version="1.0">
 </tool>
 """
 V_OP = {"replace_element": {"path": "inputs/param", "old": V_PARAM, "new": V_GUARDED, "occurrences": 1}}
+# The same parameter with a sanitizer, and with one switched off; an op adding the sanitizer, and one switching it on.
+S_GUARDED = '<param name="sample_name" type="text"><sanitizer invalid_char=""/></param>'
+S_OFF = S_GUARDED.replace("<sanitizer ", '<sanitizer sanitize="False" ')
+S_OP = {"replace_element": {"path": "inputs/param", "old": V_PARAM, "new": S_GUARDED, "occurrences": 1}}
+S_ON_OP = {"replace_element": {"path": "inputs/param", "old": S_OFF, "new": S_GUARDED, "occurrences": 1}}
+S_PATH = "inputs//param[@name='sample_name']/sanitizer"
 # whole value, end-anchored: the fix's validator, verbatim
 V_PATTERN = r"^\^\[A-Za-z0-9_.-\]\+\$$"
 
@@ -888,6 +954,9 @@ class DeepLintTest(unittest.TestCase):
             ("unguarded", "v", V_TOOL),
             ("guarded", "v", V_TOOL.replace(V_PARAM, V_GUARDED)),
             ("lax", "v", V_TOOL.replace(V_PARAM, V_GUARDED.replace("[A-Za-z0-9_.-]+", "[\\s\\S]*"))),
+            # with a sanitizer, and with it switched off
+            ("sanitized", "v", V_TOOL.replace(V_PARAM, S_GUARDED)),
+            ("sanitizer_off", "v", V_TOOL.replace(V_PARAM, S_OFF)),
         ):
             with open(os.path.join(cls.repo, "tools", path, f"{path}.xml"), "w") as f:
                 f.write(text)
@@ -1069,6 +1138,77 @@ class DeepLintTest(unittest.TestCase):
         self.assertEqual(errs, [f"{where}: check 0 doesn't find its guard in the merged content"])
         errs, _ = self.deep(self.guarded(present("inputs/param/validator", r"^\^\[[^\]]*\][+*]\$$"), ups=[lax]))
         self.assertEqual(errs, [])
+
+    # ---- absent checks without a pattern ----
+
+    def sanitized(self, *checks, ops=(S_OP,), at="unguarded", ups=()):
+        """A security file adding (or switching on) the sanitizer, authored against the made-up tool's content at."""
+        authored_v = authored(commit=self.commits[at], path="tools/v/v.xml")
+        return security(*checks, ops=list(ops), upstream=list(ups), provenance={"authored_against": [authored_v]})
+
+    def test_absent_without_pattern_may_pass_on_the_authored_content(self):
+        # it guards the sanitizer the op adds, which the authored content lacks; the present check finds the hole
+        fixed = upstream(merge_commit=self.commits["sanitized"])
+        errs, _ = self.deep(self.sanitized(present(S_PATH), guard(f"{S_PATH}[@sanitize]"), ups=[fixed]))
+        self.assertEqual(errs, [])
+
+    def test_absent_without_pattern_as_the_hole_check(self):
+        # the authored content switches the sanitizer off and the op switches it on: the check fails there, and passes
+        # on the patched tool
+        errs, _ = self.deep(self.sanitized(guard(f"{S_PATH}[@sanitize]"), ops=[S_ON_OP], at="sanitizer_off"))
+        self.assertEqual(errs, [])
+
+    def test_some_check_must_fail_on_the_authored_content(self):
+        errs, _ = self.deep(self.sanitized(guard(f"{S_PATH}[@sanitize]")))
+        self.assertEqual(
+            errs,
+            [
+                f"{self.v_where('unguarded')}: no check fails on the content the file was written for; an absent check"
+                " without a pattern guards the fix, and the file needs a check that finds the hole"
+            ],
+        )
+        # a check that proves the hole and passes there is reported on its own (the op reads already_applied there)
+        errs, _ = self.deep(self.sanitized(guard(f"{S_PATH}[@sanitize]"), present(S_PATH), at="sanitized"))
+        where = self.v_where("sanitized")
+        self.assertEqual(
+            errs,
+            [
+                f"{where}: already_applied, expected applied",
+                f"{where}: check 1 already finds its guard in the content the file was written for:"
+                " '<sanitizer invalid_char=\"\">'",
+            ],
+        )
+
+    def test_absent_without_pattern_must_pass_on_the_patched_tool(self):
+        off_op = {"replace_element": {**S_OP["replace_element"], "new": S_OFF}}
+        errs, _ = self.deep(self.sanitized(present(S_PATH), guard(f"{S_PATH}[@sanitize]"), ops=[off_op]))
+        self.assertEqual(
+            errs,
+            [
+                f"{self.v_where('unguarded')}: check 1 selects an element in the patched tool:"
+                ' <sanitizer sanitize="False" invalid_char="">'
+            ],
+        )
+
+    def test_absent_without_pattern_must_pass_at_the_merge(self):
+        off = upstream(merge_commit=self.commits["sanitizer_off"], merge_state="mismatch")
+        checks = (present(S_PATH), guard(f"{S_PATH}[@sanitize]"))
+        errs, _ = self.deep(self.sanitized(*checks, ups=[off]))
+        where = f"example/tools#7 merge {self.commits['sanitizer_off'][:11]} (tools/v/v.xml)"
+        shown = '<sanitizer sanitize="False" invalid_char="">'
+        self.assertEqual(errs, [f"{where}: check 1 selects an element in the merged content: {shown}"])
+        errs, _ = self.deep(self.opened(self.sanitized(*checks, ups=[off]), 1))
+        self.assertEqual(errs, [])
+        fixed = upstream(merge_commit=self.commits["sanitized"])
+        errs, _ = self.deep(self.opened(self.sanitized(*checks, ups=[fixed]), 1))
+        where = f"example/tools#7 merge {self.commits['sanitized'][:11]} (tools/v/v.xml)"
+        self.assertEqual(
+            errs,
+            [
+                f"{where}: check 1 isn't open upstream any more (it selects no element in the merged content): drop it"
+                " from open_upstream"
+            ],
+        )
 
     # ---- provenance.open_upstream ----
 

@@ -222,7 +222,8 @@ def negated(el):
 def _found(base, kind, body):
     """What a check's path (and pattern) finds from base: for each element the path matches, in document order, the
     first match of the pattern in the element's own text (lxml .text, as replace_text reads it; no text reads as "");
-    without a pattern (present only), the element itself, as its start tag. A present check skips negated elements."""
+    without a pattern, the element itself, as its start tag. A present check skips negated elements; an absent check
+    reads every element its path matches."""
     els = find(base, body["path"])
     if kind == spec.PRESENT:
         els = [e for e in els if not negated(e)]
@@ -235,7 +236,8 @@ def _found(base, kind, body):
 def check_outcome(root, check):
     """(passes, what to show) for one check on root (docs/format.md#checks).
 
-    - absent: fails when its path and pattern find anything; shows what they find.
+    - absent: fails when its path and pattern find anything, or, without a pattern, when its path matches any element
+      (negated or not); shows what they find.
     - present: passes when its path (and pattern) find something; shows what they find. An element whose negate
       attribute is true (negated) is never a match.
     - present with within: passes when they find something under every element within selects, also when within
