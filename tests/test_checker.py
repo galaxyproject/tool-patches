@@ -206,9 +206,12 @@ class StaticLintTest(unittest.TestCase):
 
     def test_op_selector(self):
         op = BASE["ops"][0]["replace_text"]
-        for path in ("@name", "{", "{}", "{a", "command["):
+        for path in ("@name", "command["):
             data = patch(ops=[{"replace_text": {**op, "path": path}}])
             self.assertProblem(data, f"op 0: invalid selector {path!r}")
+        for path in ("{", "{}", "{a"):
+            data = patch(ops=[{"replace_text": {**op, "path": path}}])
+            self.assertProblem(data, f"op 0: namespaced name outside a quoted value in selector {path!r}")
 
     def test_op_selector_tag_names(self):
         # a step after one that selects nothing is never compared, so lxml's own parse doesn't see its tag name
@@ -217,11 +220,11 @@ class StaticLintTest(unittest.TestCase):
         self.assertProblem(data, "op 0: whitespace outside a quoted value in selector 'inputs/param x'")
         add = {"add_element": {"parent": " inputs", "new": "<x/>", "position": "last", "occurrences": 1}}
         self.assertProblem(patch(ops=[add]), "op 0: whitespace outside a quoted value in selector ' inputs'")
-        for path, name in (("inputs/{", "{"), ("inputs/1a", "1a"), ("inputs/param[1a]", "1a")):
+        for path, name in (("inputs/9x", "9x"), ("inputs/1a", "1a"), ("inputs/param[1a]", "1a")):
             data = patch(ops=[{"replace_text": {**op, "path": path}}])
             self.assertProblem(data, f"op 0: invalid tag name {name!r} in selector {path!r}")
         add = {"add_element": {"parent": "inputs/{a}", "new": "<x/>", "position": "last", "occurrences": 1}}
-        self.assertProblem(patch(ops=[add]), "op 0: invalid tag name '{a}' in selector 'inputs/{a}'")
+        self.assertProblem(patch(ops=[add]), "op 0: namespaced name outside a quoted value in selector 'inputs/{a}'")
 
     def test_position_child_selector(self):
         # the child path of before:/after: is validated as op paths are
@@ -479,10 +482,14 @@ class ChecksLintTest(unittest.TestCase):
             self.assertCheckProblem(
                 security(present("validator", within=within)), "check 0: within must be a non-empty selector"
             )
-        for within in ("param[", "{", "@name"):
+        for within in ("param[", "@name"):
             self.assertCheckProblem(
                 security(present("validator", within=within)), f"check 0 within: invalid selector {within!r}"
             )
+        self.assertCheckProblem(
+            security(present("validator", within="{")),
+            "check 0 within: namespaced name outside a quoted value in selector '{'",
+        )
         self.assertCheckProblem(security(present("validator", within="./@id")), "check 0 within: the selector targets")
 
     def test_pattern_compiles(self):
@@ -494,16 +501,17 @@ class ChecksLintTest(unittest.TestCase):
             self.assertCheckProblem(security(check(path=path)), f"check 0: invalid selector {path!r}")
         self.assertCheckProblem(security(check(path="./@id")), "check 0: the selector targets a tool identity")
         self.assertCheckProblem(security(check(path="@name")), "check 0: invalid selector '@name'")
-        for path in ("{", "{}", "{a"):  # lxml refuses these tag names only on a tree with an element to compare
-            self.assertCheckProblem(security(check(path=path)), f"check 0: invalid selector {path!r}")
-        self.assertChecksClean(security(check(path="{urn:x}command")))
+        for path in ("{", "{}", "{a", "{urn:x}command"):  # tool XML has no namespaced names
+            self.assertCheckProblem(
+                security(check(path=path)), f"check 0: namespaced name outside a quoted value in selector {path!r}"
+            )
         for path in (".", "", "./command", "configfiles/configfile", "outputs/data[@name='out']/filter"):
             self.assertChecksClean(security(check(path=path)))
 
     def test_selector_tag_names(self):
         # every tag name a step names, predicates included, is one lxml accepts; attribute names, compared values,
         # positions and functions aren't tag names
-        for path, name in (("inputs/{", "{"), ("inputs/param/1a", "1a"), ("inputs/param[1a]", "1a")):
+        for path, name in (("inputs/9x", "9x"), ("inputs/param/1a", "1a"), ("inputs/param[1a]", "1a")):
             message = f"invalid tag name {name!r} in selector {path!r}"
             self.assertCheckProblem(security(check(path=path)), f"check 0: {message}")
             self.assertCheckProblem(security(guard(path)), f"check 0: {message}")
@@ -515,16 +523,14 @@ class ChecksLintTest(unittest.TestCase):
             "inputs/param[@name='1a']",
             "inputs//param[@type='text']/sanitizer[@sanitize='False']",
             "inputs/param[@name='a!=b']",
-            "inputs/param[@{urn:x}name]",
             "inputs/*/param[.='x']",
-            "{urn:x}inputs/{urn:x}param",
         ):
             self.assertChecksClean(security(guard(path)))
             self.assertEqual(checker._lint_selector("op", path), [])
 
     def test_selector_that_doesnt_tokenize(self):
         # lxml's parse accepts these where the step before selects nothing; ElementPath's tokenizer refuses the prefix
-        for path, prefix in (("inputs/{urn:x}a!b:c", "b"), ("inputs/param[@x:y]", "x")):
+        for path, prefix in (("inputs/param[@x:y]", "x"),):
             message = f"invalid selector {path!r}: prefix {prefix!r} not found in prefix map"
             self.assertEqual(self.check_problems(security(check(path=path))), [f"check 0: {message}"])
             self.assertEqual(
@@ -560,11 +566,24 @@ class ChecksLintTest(unittest.TestCase):
             message = f"invalid attribute name {name!r} in selector {path!r}"
             self.assertEqual(self.check_problems(security(guard(path))), [f"check 0: {message}"])
             self.assertEqual(checker._lint_selector("op 0", path), [f"op 0: {message}"])
-        # "{" is refused by lxml's own parse where the step before selects something, by this rule where it doesn't
         self.assertEqual(
             checker._lint_selector("op 0", "inputs/param[@{]"),
-            ["op 0: invalid attribute name '{' in selector 'inputs/param[@{]'"],
+            ["op 0: namespaced name outside a quoted value in selector 'inputs/param[@{]'"],
         )
+
+    def test_namespaced_names(self):
+        # tool XML has no namespaced names; a quote inside the braces would hide what follows from the whitespace scan
+        for path in ("{urn:'x}param x", "{urn:x}inputs/{urn:x}param", "inputs/param[@{urn:x}name]", "inputs/{"):
+            self.assertIn(
+                f"op 0: namespaced name outside a quoted value in selector {path!r}",
+                checker._lint_selector("op 0", path),
+            )
+            self.assertIn(
+                f"check 0: namespaced name outside a quoted value in selector {path!r}",
+                self.check_problems(security(guard(path))),
+            )
+        for path in ("inputs/param[@value='{x}']", 'inputs/param[@value="a{b"]'):
+            self.assertEqual(checker._lint_selector("op 0", path), [])
 
     def test_needs_a_content_to_be_evaluated_on(self):
         # a mixed file whose contents are all for its compat unit: its checks would be evaluated on nothing
