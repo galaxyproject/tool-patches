@@ -61,6 +61,7 @@ print(json.dumps({{
     "file": g.package.__file__,
     "submodules": {{name: getattr(g, name).__name__ for name in g.SUBMODULES}},
     "patch_file": g.model.PatchFile.__module__,
+    "root_names": [name for name in g.package.__all__ if getattr(g, name, None) is not getattr(g.package, name)],
 }}))
 """
 # The vendored copy at work: a file validated by its model and applied by its engine.
@@ -106,6 +107,7 @@ class GalaxyPatchesShimTest(unittest.TestCase):
         names = ("checks", "codes", "collection", "database", "engine", "hg", "keys", "model", "xmlutil")
         self.assertEqual(report["submodules"], {n: f"{name}.{n}" for n in names})
         self.assertEqual(report["patch_file"], f"{name}.model")
+        self.assertEqual(report["root_names"], [], "the package root's __all__ names the shim doesn't export")
         if source == "vendored":
             self.assertEqual(report["file"], os.path.join(VENDORED, "__init__.py"))
 

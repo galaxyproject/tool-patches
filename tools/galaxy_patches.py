@@ -8,6 +8,9 @@ evaluation, selector rules, keys and collection loading. Our code reaches the pa
 
     galaxy_patches.model.PatchFile.model_validate(data)
     galaxy_patches.engine.evaluate_unit(tree, bodies)
+    galaxy_patches.evaluate_check(root, check)
+
+It exposes the package's submodules (SUBMODULES) and the names of the package root's __all__, in that order.
 
 Which copy wins: the installed package whenever the galaxy-tool-util this interpreter imports has it, whatever its
 version (even one older than the vendored commit); the vendored copy only when that galaxy-tool-util lacks the package.
@@ -83,3 +86,56 @@ else:
     keys = importlib.import_module(f"{NAME}.keys")
     model = importlib.import_module(f"{NAME}.model")
     xmlutil = importlib.import_module(f"{NAME}.xmlutil")
+
+# The package root's public names (its __all__, in that order).
+if TYPE_CHECKING:
+    import _vendor.galaxy_tool_patches as _root
+else:
+    _root = package
+AdvisoryInfo = _root.AdvisoryInfo
+BUILTIN = _root.BUILTIN
+check_passes = _root.check_passes
+check_script_guard = _root.check_script_guard
+CheckEvaluation = _root.CheckEvaluation
+CheckHit = _root.CheckHit
+CodeEntry = _root.CodeEntry
+collection_digest = _root.collection_digest
+collection_files_digest = _root.collection_files_digest
+CollectionError = _root.CollectionError
+CollectionRef = _root.CollectionRef
+compare_parameter_models = _root.compare_parameter_models
+evaluate_check = _root.evaluate_check
+evaluate_patch_file = _root.evaluate_patch_file
+expanded_sha256_problem = _root.expanded_sha256_problem
+failed_checks = _root.failed_checks
+FileEvaluation = _root.FileEvaluation
+key_for_path = _root.key_for_path
+key_from_ids = _root.key_from_ids
+load_tool_patch_database = _root.load_tool_patch_database
+MismatchReason = _root.MismatchReason
+parameter_model_changed = _root.parameter_model_changed
+ParameterModelComparison = _root.ParameterModelComparison
+parse_patch_yaml = _root.parse_patch_yaml
+patch_key = _root.patch_key
+PatchCollection = _root.PatchCollection
+PatchFile = _root.PatchFile
+PatchKey = _root.PatchKey
+patches_as_dicts = _root.patches_as_dicts
+PatchPolicy = _root.PatchPolicy
+PatchProblem = _root.PatchProblem
+PatchState = _root.PatchState
+PatchValidation = _root.PatchValidation
+script_sha256_problem = _root.script_sha256_problem
+ScriptGuard = _root.ScriptGuard
+ScriptGuardOutcome = _root.ScriptGuardOutcome
+ScriptGuardResult = _root.ScriptGuardResult
+selector_problems = _root.selector_problems
+SkippedPath = _root.SkippedPath
+ToolPatchCollectionsSummary = _root.ToolPatchCollectionsSummary
+ToolPatchDatabase = _root.ToolPatchDatabase
+ToolPatchInfo = _root.ToolPatchInfo
+UnitEvaluation = _root.UnitEvaluation
+UnitMismatch = _root.UnitMismatch
+UnitResult = _root.UnitResult
+validate_patch_bytes = _root.validate_patch_bytes
+validate_patch_data = _root.validate_patch_data
