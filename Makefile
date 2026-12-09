@@ -7,15 +7,19 @@ MYPY ?= $(if $(wildcard $(BIN)mypy),$(BIN)mypy,mypy)
 DEEP_ARGS ?=
 # docs-serve: the local port for the docsify site
 DOCS_PORT ?= 8351
+# vendor-sync: the Galaxy commit to vendor tools/_vendor/galaxy_tool_patches/ from (a full SHA), and its git remote
+GALAXY_REF ?=
+GALAXY_REMOTE ?= https://github.com/galaxyproject/galaxy.git
 
 export PYTHONDONTWRITEBYTECODE := 1
 
-.PHONY: help lint ruff mypy lint-patches lint-deep test format digest docs-serve
+.PHONY: help lint ruff mypy lint-patches lint-deep test format digest vendor-sync docs-serve
 
 help:
 	@echo "lint         ruff, ruff format --check, mypy, and lint of every patch file"
 	@echo "lint-deep    lint, plus evaluate each file on the contents it names (needs content clones; DEEP_ARGS=\"--repo OWNER/NAME=PATH\")"
 	@echo "test         the tests of the lint rules (tests/)"
+	@echo "vendor-sync  re-vendor Galaxy's tool patch package at a commit (GALAXY_REF=SHA [GALAXY_REMOTE=URL])"
 	@echo "format       ruff --fix and ruff format"
 	@echo "digest       print the digest collection.yml should carry"
 	@echo "docs-serve   serve the docsify documentation site on http://127.0.0.1:$(DOCS_PORT)/ (DOCS_PORT=N)"
@@ -45,6 +49,10 @@ format:
 
 digest:
 	@$(PY) -I -B tools/checker.py digest
+
+vendor-sync:
+	@test -n "$(GALAXY_REF)" || { echo "usage: make vendor-sync GALAXY_REF=<full commit SHA> [GALAXY_REMOTE=URL]"; exit 2; }
+	$(PY) -I -B tools/vendor_sync.py $(GALAXY_REF) --remote $(GALAXY_REMOTE)
 
 docs-serve:
 	@echo "docs site: http://127.0.0.1:$(DOCS_PORT)/"
