@@ -6,13 +6,16 @@ import os
 import re
 import stat
 import threading
+from collections.abc import Hashable
 from dataclasses import dataclass
 from typing import (
     Any,
     Dict,
+    Iterable,
     List,
     Optional,
     Set,
+    Tuple,
 )
 
 import yaml
@@ -36,18 +39,27 @@ from .model import (
     CodesFile,
     PatchCheck,
     PatchFile,
+    PatchProblem,
+    PatchValidation,
     ScriptGuard,
     standalone_checks,
+    validate_patch_data,
 )
 
 log = logging.getLogger(__name__)
 
 FORMAT_VERSION = 1
+# the directory of a collection holding its patch files
+PATCHES_DIR = "patches"
 PATCH_SUFFIX = ".yml"
+# a reserved name next to version files: a collection keeps its per-version exclusions there, not a patch
+EXCLUSIONS_SUFFIX = ".exclusions.yml"
 SCRIPT_GUARD_FIELD = b"script_sha256"
 REFUSED_LOCAL_PREFIXES = ("CONVERTER_", "__")
+_OVERRIDE_NAMES = "override names are @<12 or 40 hex digits>.yml"
 _OVERRIDE_NAME = re.compile(r"^@([0-9a-f]{12}|[0-9a-f]{40})\.yml$")
-# collection.yml keys Galaxy knows but doesn't read: the collection's own digest (Galaxy computes its own)
+# collection.yml keys Galaxy knows but doesn't read: the collection's own digest, which a collection computes with
+# collection_digest (Galaxy computes its own)
 _UNREAD_COLLECTION_KEYS = frozenset({"digest"})
 
 
@@ -61,6 +73,17 @@ class CollectionMetadata(BaseModel):
     name: StrictStr
     version: str
     format_version: StrictInt
+
+
+@dataclass(frozen=True)
+class SkippedPath:
+    """A path under a collection's ``patches`` directory that its walk doesn't index."""
+
+    # relative to the collection root, with "/" separators
+    path: str
+    reason: str
+    # True when the walk refuses it (and logs an error), False when it skips it as not a patch file
+    refused: bool
 
 
 @dataclass(frozen=True)
@@ -98,6 +121,9 @@ class _UniqueKeyLoader(yaml.SafeLoader):
         seen = set()
         for key_node, _ in node.value:
             key = self.construct_object(key_node, deep=deep)
+            if not isinstance(key, Hashable):
+                # left to the base loader, which refuses it with its own "found unhashable key" error
+                continue
             if key in seen:
                 raise yaml.constructor.ConstructorError(None, None, f"duplicate key {key!r}", key_node.start_mark)
             seen.add(key)
@@ -105,12 +131,144 @@ class _UniqueKeyLoader(yaml.SafeLoader):
 
 
 def parse_patch_yaml(data: bytes) -> Any:
+    """A patch file's YAML, read safely; duplicate mapping keys are an error."""
     return yaml.load(data, Loader=_UniqueKeyLoader)
+
+
+def expanded_sha256_problem(patch: PatchFile, *, override: bool) -> Optional[str]:
+    """Why ``patch`` is invalid for its place in a collection, as load says it; None when it isn't. ``override``:
+    the file is a per-changeset override (``<version>/@<changeset>.yml``)."""
+    if patch.advisory and patch.advisory.expanded_sha256 and not override:
+        return "expanded_sha256 is only for per-changeset overrides"
+    return None
+
+
+def script_sha256_problem(patch: PatchFile, data: bytes) -> Optional[str]:
+    """Why ``patch``, validated from the file content ``data``, is invalid for how it writes ``script_sha256``, as load
+    says it; None when it isn't. Digests find a guard by these bytes without parsing the file, so they must be
+    there."""
+    if patch.script_sha256 is not None and SCRIPT_GUARD_FIELD not in data:
+        return "script_sha256 must be written as a plain key"
+    return None
+
+
+def validate_patch_bytes(data: bytes, *, override: bool) -> PatchValidation:
+    """Validate one patch file's content as Galaxy does when a collection loads it, returning every problem.
+
+    Parses with ``parse_patch_yaml``, validates the result (``validate_patch_data``), then runs the rules that need
+    the file's place and bytes (``expanded_sha256_problem``, ``script_sha256_problem``) on a file that validates.
+    ``override``: the file is a per-changeset override, ``patches/<owner>/<repo>/<tool>/<version>/@<changeset>.yml``;
+    ``PatchCollection`` passes True for a file whose name starts with ``@``. Logs nothing; ``PatchCollection`` loads
+    each file with it and logs ``error``.
+    """
+    try:
+        raw = parse_patch_yaml(data)
+    except (yaml.YAMLError, ValueError) as e:
+        return PatchValidation(data=None, patch=None, problems=[PatchProblem("", str(e))], error=str(e))
+    validation = validate_patch_data(raw)
+    if validation.patch is None:
+        return validation
+    problems = [
+        PatchProblem(location, message)
+        for location, message in (
+            ("advisory.expanded_sha256", expanded_sha256_problem(validation.patch, override=override)),
+            ("script_sha256", script_sha256_problem(validation.patch, data)),
+        )
+        if message is not None
+    ]
+    if problems:
+        return PatchValidation(data=raw, patch=None, problems=problems, error=problems[0].message)
+    return validation
 
 
 def _read_yaml(path: str) -> Any:
     with open(path, "rb") as f:
         return yaml.load(f, Loader=_UniqueKeyLoader)
+
+
+def _segment_problem(name: str) -> Optional[str]:
+    """Why a directory or file name can't be a key segment; None when it can."""
+    return None if is_valid_segment(name) else f"{name!r} is not a key segment"
+
+
+def _local_tool_problem(tool_id: str) -> Optional[str]:
+    """Why a local tool id is refused; None when it isn't."""
+    if tool_id.startswith(REFUSED_LOCAL_PREFIXES):
+        return "tool ids starting with CONVERTER_ or __ are reserved for Galaxy's internal tools"
+    return None
+
+
+def _not_a_version_file(name: str) -> Optional[str]:
+    """Why a file beside a tool's version files is skipped, not read as one; None for a version file's name."""
+    if name.endswith(EXCLUSIONS_SUFFIX):
+        return "an exclusions file, not a patch file"
+    if not name.endswith(PATCH_SUFFIX):
+        return "not a patch file"
+    return None
+
+
+def _override_changeset(name: str) -> Optional[str]:
+    """The changeset an override's file name is for; None when it isn't an override's name."""
+    match = _OVERRIDE_NAME.match(name)
+    return match.group(1) if match else None
+
+
+def key_for_path(rel: str) -> Optional[PatchKey]:
+    """The key a collection's walk gives the patch file at ``rel``, a path relative to the collection root with "/"
+    separators: ``patches/<owner>/<repo>/<tool>/<version>.yml``, ``patches/_local/<tool>/<version>.yml``, or an
+    override ``patches/<owner>/<repo>/<tool>/<version>/@<changeset>.yml`` (the key of its version).
+
+    None for a path the walk doesn't index: outside ``patches``, at the wrong depth, under ``_lost_and_found``, with
+    a name that isn't a key segment, a local tool id Galaxy reserves, a file that isn't a patch file (exclusions files
+    included), an override of a local tool or with a name that isn't ``@<12 or 40 hex digits>.yml``. It reads the path
+    only: what the walk also refuses by looking at the files (symbolic links, ones resolving outside the collection,
+    files that aren't regular files, a directory where a file is expected) it can't see.
+    """
+    parts = rel.split("/")
+    if len(parts) < 2 or parts[0] != PATCHES_DIR or parts[1] == LOST_AND_FOUND:
+        return None
+    # the key's segments before the version, then the version file, or the version and an override
+    depth = 2 if parts[1] == LOCAL else 3
+    prefix: PatchKey = tuple(parts[1 : 1 + depth])
+    rest = parts[1 + depth :]
+    if len(prefix) < depth or not 1 <= len(rest) <= 2 or any(_segment_problem(s) for s in prefix):
+        return None
+    if prefix[0] == LOCAL and _local_tool_problem(prefix[1]):
+        return None
+    if len(rest) == 1:
+        if _not_a_version_file(rest[0]):
+            return None
+        version = rest[0][: -len(PATCH_SUFFIX)]
+    else:
+        version = rest[0]
+        if not is_shed_key(prefix) or _override_changeset(rest[1]) is None:
+            return None
+    return None if _segment_problem(version) else (*prefix, version)
+
+
+def collection_files_digest(files: Iterable[Tuple[str, Optional[str]]], codes_sha256: str) -> str:
+    """Galaxy's collection digest, from its patch files and ``codes.yml``.
+
+    ``files`` are (path relative to the collection root with "/" separators, content sha256 in hex or None when the
+    file can't be read) for every file the walk indexes (``PatchCollection.paths``). The digest is the sha256 over,
+    for each file in path order, the path in UTF-8, a NUL byte and the content sha256's 32 bytes (none when it can't be
+    read), then a NUL byte, ``codes.yml``, a NUL byte and ``codes_sha256`` in ASCII: the hex sha256 of ``codes.yml``,
+    '' without one.
+    """
+    h = hashlib.sha256()
+    for rel, sha256 in sorted(files, key=lambda file: file[0]):
+        h.update(rel.encode("utf-8") + b"\0" + (bytes.fromhex(sha256) if sha256 else b""))
+    h.update(b"\0codes.yml\0" + codes_sha256.encode("ascii"))
+    return h.hexdigest()
+
+
+def collection_digest(root: str) -> str:
+    """The digest Galaxy computes for the collection at ``root`` (``PatchCollection.digest``), walking it as Galaxy
+    does: what a collection's ``collection.yml`` ``digest`` holds, when present. Galaxy doesn't read that field.
+
+    Raises ``CollectionError`` for a collection Galaxy can't use, and logs what the walk refuses, as a load does.
+    """
+    return PatchCollection(root).digest
 
 
 def _file_sha256(path: str) -> Optional[str]:
@@ -157,6 +315,7 @@ class PatchCollection:
         self._loaded: Dict[str, Optional[LoadedPatch]] = {}
         self._unloaded: Dict[str, UnloadedPatch] = {}
         self._digest: Optional[str] = None
+        self._skipped: List[SkippedPath] = []
         self._walk()
 
     def __repr__(self) -> str:
@@ -191,14 +350,29 @@ class PatchCollection:
 
     # --- walk ---
 
+    @property
+    def skipped(self) -> List[SkippedPath]:
+        """Every path under ``patches`` the walk doesn't index, in walk order, with why: those it refuses (each also
+        logged as an error) and those it skips as not patch files (``_lost_and_found``, exclusions files, other names).
+        A refused or skipped directory is one entry; the walk doesn't look inside it."""
+        return list(self._skipped)
+
+    def _rel(self, path: str) -> str:
+        return os.path.relpath(path, self.root).replace(os.sep, "/")
+
     def _refuse(self, path: str, reason: str) -> None:
         log.error("tool patches: %s: refusing %s: %s", self.name, os.path.relpath(path, self.root), reason)
+        self._skipped.append(SkippedPath(self._rel(path), reason, refused=True))
+
+    def _skip(self, path: str, reason: str) -> None:
+        self._skipped.append(SkippedPath(self._rel(path), reason, refused=False))
 
     def _segment(self, entry: "os.DirEntry[str]", name: Optional[str] = None) -> Optional[str]:
         """The key segment a directory or file name stands for: the name itself, as stored."""
         segment = entry.name if name is None else name
-        if not is_valid_segment(segment):
-            self._refuse(entry.path, f"{segment!r} is not a key segment")
+        problem = _segment_problem(segment)
+        if problem:
+            self._refuse(entry.path, problem)
             return None
         return segment
 
@@ -212,6 +386,8 @@ class PatchCollection:
                     self._refuse(entry.path, "directory symlinks are not followed")
                 elif entry.name.endswith(PATCH_SUFFIX):
                     self._refuse(entry.path, "patch file at the wrong depth")
+                else:
+                    self._skip(entry.path, "not a patch file")
         return out
 
     def _files_in(self, path: str) -> List["os.DirEntry[str]"]:
@@ -231,13 +407,15 @@ class PatchCollection:
         except OSError as e:
             self._refuse(entry.path, str(e))
             return None
-        rel = os.path.relpath(entry.path, self.root).replace(os.sep, "/")
+        rel = self._rel(entry.path)
         self._resolved[rel] = resolved
         return rel
 
     def _add_version_file(self, prefix: PatchKey, entry: "os.DirEntry[str]") -> None:
-        if not entry.name.endswith(PATCH_SUFFIX):
+        skip = _not_a_version_file(entry.name)
+        if skip:
             log.debug("tool patches: ignoring %s", entry.path)
+            self._skip(entry.path, skip)
             return
         version = self._segment(entry, entry.name[: -len(PATCH_SUFFIX)])
         if version is not None and (rel := self._register(entry)):
@@ -245,16 +423,18 @@ class PatchCollection:
 
     def _add_overrides(self, key: PatchKey, directory: "os.DirEntry[str]") -> None:
         for entry in self._files_in(directory.path):
-            match = _OVERRIDE_NAME.match(entry.name)
-            if not match:
+            changeset = _override_changeset(entry.name)
+            if changeset is None:
                 if entry.name.endswith(PATCH_SUFFIX) or entry.is_dir(follow_symlinks=False):
-                    self._refuse(entry.path, "override names are @<12 or 40 hex digits>.yml")
+                    self._refuse(entry.path, _OVERRIDE_NAMES)
+                else:
+                    self._skip(entry.path, "not a patch file")
                 continue
             if rel := self._register(entry):
-                self._overrides.setdefault(key, {})[match.group(1)] = rel
+                self._overrides.setdefault(key, {})[changeset] = rel
 
     def _walk(self) -> None:
-        patches = os.path.join(self.root, "patches")
+        patches = os.path.join(self.root, PATCHES_DIR)
         if not os.path.isdir(patches):
             return
         for owner in self._dirs(patches):
@@ -262,6 +442,7 @@ class PatchCollection:
                 self._walk_local(owner)
             elif owner.name == LOST_AND_FOUND:
                 log.debug("tool patches: %s: skipping %s", self.name, os.path.relpath(owner.path, self.root))
+                self._skip(owner.path, "Galaxy doesn't read _lost_and_found")
             elif (owner_name := self._segment(owner)) is not None:
                 self._walk_shed_owner(owner_name, owner)
 
@@ -270,10 +451,9 @@ class PatchCollection:
             tool_id = self._segment(tool)
             if tool_id is None:
                 continue
-            if tool_id.startswith(REFUSED_LOCAL_PREFIXES):
-                self._refuse(
-                    tool.path, "tool ids starting with CONVERTER_ or __ are reserved for Galaxy's internal tools"
-                )
+            reserved = _local_tool_problem(tool_id)
+            if reserved:
+                self._refuse(tool.path, reserved)
                 continue
             self._walk_tool((LOCAL, tool_id), tool)
 
@@ -377,33 +557,23 @@ class PatchCollection:
         if self._sha256.setdefault(rel, sha256) != sha256:
             log.error("tool patches: %s: %s changed after it was hashed, skipped", self.name, rel)
             return None
-        raw: Any = None
-        try:
-            raw = parse_patch_yaml(data)
-            patch = PatchFile.model_validate(raw)
-            if patch.advisory and patch.advisory.expanded_sha256 and not os.path.basename(rel).startswith("@"):
-                raise ValueError("expanded_sha256 is only for per-changeset overrides")
-            if patch.script_sha256 is not None and SCRIPT_GUARD_FIELD not in data:
-                # Digests find guards by these bytes without parsing (script_guard), so they must be there.
-                raise ValueError("script_sha256 must be written as a plain key")
-        except (yaml.YAMLError, ValidationError, ValueError) as e:
-            log.error("tool patches: %s: %s is invalid, skipped: %s", self.name, rel, e)
-            self._unloaded[rel] = UnloadedPatch.read(raw, sha256)
+        validation = validate_patch_bytes(data, override=os.path.basename(rel).startswith("@"))
+        if validation.patch is None:
+            log.error("tool patches: %s: %s is invalid, skipped: %s", self.name, rel, validation.error)
+            self._unloaded[rel] = UnloadedPatch.read(validation.data, sha256)
             return None
-        self._warn_ignored(rel, patch.ignored + patch.dropped)
-        return LoadedPatch(patch=patch, path=rel, sha256=sha256)
+        self._warn_ignored(rel, validation.ignored + validation.dropped)
+        return LoadedPatch(patch=validation.patch, path=rel, sha256=sha256)
 
     def code(self, code: str) -> Optional[CodeEntry]:
         return self._codes.get(code) if self._codes else None
 
     @property
     def digest(self) -> str:
-        """sha256 over every patch file (path, NUL, resolved content sha256) and ``codes.yml``."""
+        """sha256 over every patch file (path, NUL, resolved content sha256) and ``codes.yml``: see
+        ``collection_files_digest``."""
         if self._digest is None:
-            h = hashlib.sha256()
-            for rel in self.paths():
-                sha256 = self.file_sha256(rel)
-                h.update(rel.encode("utf-8") + b"\0" + (bytes.fromhex(sha256) if sha256 else b""))
-            h.update(b"\0codes.yml\0" + self.codes_sha256.encode("ascii"))
-            self._digest = h.hexdigest()
+            self._digest = collection_files_digest(
+                [(rel, self.file_sha256(rel)) for rel in self.paths()], self.codes_sha256
+            )
         return self._digest

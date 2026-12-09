@@ -35,6 +35,7 @@ import copy
 import functools
 import hashlib
 import io
+import itertools
 import json
 import logging
 import os
@@ -298,6 +299,17 @@ for _categories, _galaxy, _lint, _reason in _WORDED:
         ALLOWED[(_category, f"both refuse, worded differently: galaxy {_galaxy} / lint {_lint}")] = _reason
 for _category in ("format: files", "format: checks", "format: ops"):
     ALLOWED[(_category, _LXML_ERROR)] = "lint appends lxml's error to 'invalid selector …'; Galaxy doesn't"
+
+# Galaxy refuses what lint takes, a rule Galaxy's validation added after lint's (a check path '', a pattern on a check
+# path that selects the root): Galaxy's message, with the location a file's refusal has ("format: files") and a check's
+# alone ("format: checks").
+_PHASE_3 = "phase 3: lint takes Galaxy's validation"
+for _galaxy in (
+    "absent: path must be non-empty (an ops selector such as command)",
+    "absent: a pattern needs a path below the tool root, not '…'",
+):
+    ALLOWED[("format: files", f"galaxy refuses, lint accepts: checks.N.{_galaxy}")] = _PHASE_3
+    ALLOWED[("format: checks", f"galaxy refuses, lint accepts: {_galaxy}")] = _PHASE_3
 
 
 def is_policy(message):
@@ -851,6 +863,7 @@ def compare_collection(report):
 
 
 _LOST_AND_FOUND = "patches/_lost_and_found/"
+_EXCLUSIONS = ".exclusions.yml"
 
 
 def digest_files(root):
@@ -879,7 +892,7 @@ def digest(parts, codes_sha256=None):
 
 def galaxy_formula_variants(root):
     """{(changes from Galaxy's formula): digest}: Galaxy's formula over the files (every .yml under patches/ but
-    _lost_and_found's, which Galaxy never reads, exclusions files included; paths sorted; the codes.yml term) under the
+    _lost_and_found's and the exclusions files, which Galaxy's walk skips; paths sorted; the codes.yml term) under the
     key (), and the variants lint's digest may be, each named by what it changes."""
     walked = digest_files(root)
     codes = os.path.join(root, "codes.yml")
@@ -888,16 +901,19 @@ def galaxy_formula_variants(root):
         with open(codes, "rb") as f:
             codes_sha256 = hashlib.sha256(f.read()).hexdigest()
     variants = {}
-    for lost in (False, True):
-        for walk_order in (False, True):
-            for no_codes in (False, True):
-                files = [p for p in walked if lost or not p[0].startswith(_LOST_AND_FOUND)]
-                changes = (
-                    ("with the _lost_and_found files",) * lost
-                    + ("in os.walk order",) * walk_order
-                    + ("without the codes.yml term",) * no_codes
-                )
-                variants[changes] = digest(files if walk_order else sorted(files), None if no_codes else codes_sha256)
+    for lost, exclusions, walk_order, no_codes in itertools.product((False, True), repeat=4):
+        files = [
+            p
+            for p in walked
+            if (lost or not p[0].startswith(_LOST_AND_FOUND)) and (exclusions or not p[0].endswith(_EXCLUSIONS))
+        ]
+        changes = (
+            ("with the _lost_and_found files",) * lost
+            + ("with the exclusions files",) * exclusions
+            + ("in os.walk order",) * walk_order
+            + ("without the codes.yml term",) * no_codes
+        )
+        variants[changes] = digest(files if walk_order else sorted(files), None if no_codes else codes_sha256)
     return variants
 
 

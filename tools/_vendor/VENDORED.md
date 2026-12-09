@@ -13,10 +13,11 @@ version, even one older than the commit below; this copy only when that galaxy-t
 parity` prints which one it compared. `tools/galaxy_patches.py` loads this copy by file location as the package
 `_vendor` (`__init__.py` here, which is ours and which the sync leaves alone), so no other `_vendor` can stand in for it.
 
-- Source: https://github.com/galaxyproject/galaxy, `lib/galaxy/tool_util/patches/`
-- Pull request: https://github.com/galaxyproject/galaxy/pull/25233
-- Commit: `bf2b81bb6e3711854e4c051b8bef942bf4ddc76c`
-- Commit date: 2026-12-08T20:50:22Z
+- Source: https://github.com/jmchilton/galaxy, branch `tool_patches_api_25.1`, `lib/galaxy/tool_util/patches/`
+- Pull requests: https://github.com/galaxyproject/galaxy/pull/25233 and the tooling API PR built on it (branch
+  `tool_patches_api_25.1`; it targets release_25.1)
+- Commit: `b396addef953f62e52d76928f1a90be6d687e18d`
+- Commit date: 2026-12-09T19:52:31Z
 - License: Galaxy's license (MIT for work contributed from 2021-04-07, Academic Free License 3.0 before), its
   `LICENSE.txt` at that commit copied to [`LICENSE.txt`](LICENSE.txt)
 - Local changes: none
