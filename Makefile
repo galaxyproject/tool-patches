@@ -10,8 +10,9 @@ DOCS_PORT ?= 8351
 # vendor-sync: the Galaxy commit to vendor tools/_vendor/galaxy_tool_patches/ from (a full SHA), and its git remote
 GALAXY_REF ?=
 GALAXY_REMOTE ?= https://github.com/galaxyproject/galaxy.git
-# parity: --deep (each patch file's deep lint too) when content clones are in .clones/
-PARITY_ARGS ?= $(if $(wildcard .clones/*),--deep)
+# parity: --deep (each patch file's deep lint too) when there are content clones where deep lint looks for them:
+# $(TOOL_PATCHES_CLONES) when that is set, else .clones/
+PARITY_ARGS ?= $(if $(wildcard $(if $(TOOL_PATCHES_CLONES),$(TOOL_PATCHES_CLONES),.clones)/*),--deep)
 
 export PYTHONDONTWRITEBYTECODE := 1
 
