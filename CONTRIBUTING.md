@@ -142,6 +142,7 @@ Leave `index.html` alone for a new page. Change it only to change the site as a 
 ## For coding agents
 
 - Edit only `patches/`, `collection.yml`, the table of the kind you're adding to ([docs/compat.md](docs/compat.md)), and `docs/`, `tools/` or `tests/` when asked. Never hand-edit `digest`: run `make digest`.
+- Never edit `tools/_vendor/`: it is Galaxy's tool patch package, copied unchanged (`tools/_vendor/VENDORED.md`). Change Galaxy, then re-sync with `make vendor-sync GALAXY_REF=SHA`.
 - When you change `tools/`, run `make test` as well as `make lint`; a new lint rule gets a test in `tests/`.
 - Write files exactly in the layout lint checks (field order, multi-line values as in [docs/format.md](docs/format.md#reading-multi-line-values)); `make lint` reports any difference.
 - Don't run code from the tool repositories you read; deep lint extracts them with `git archive` and only parses them.

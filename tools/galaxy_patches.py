@@ -9,8 +9,18 @@ evaluation, selector rules, keys and collection loading. Our code reaches the pa
     galaxy_patches.model.PatchFile.model_validate(data)
     galaxy_patches.engine.evaluate_unit(tree, bodies)
 
-SOURCE says which copy was imported. Only a galaxy-tool-util without the package falls back to the vendored copy; an
-import error of galaxy-tool-util itself, or of the installed package, is raised.
+Which copy wins: the installed package whenever the galaxy-tool-util this interpreter imports has it, whatever its
+version (even one older than the vendored commit); the vendored copy only when that galaxy-tool-util lacks the package.
+SOURCE says which copy was imported. An import error of galaxy-tool-util itself, or of an installed package that is
+there but broken, is raised, never hidden by the fallback.
+
+That galaxy-tool-util is the `galaxy` package importable when this module is first imported (the vendored copy needs
+it as well). Where a tool puts a Galaxy checkout's lib/ on sys.path instead (the private collection's
+TOOL_PATCHES_GALAXY_LIB, which tools/checker.py applies), that has to happen before anything imports Galaxy, this module
+included; checker.py refuses to start when Galaxy was already imported from elsewhere.
+
+The vendored copy is loaded by file location as the package `_vendor` (tools/_vendor/__init__.py), never looked up on
+sys.path, so no other `_vendor` can stand in for it; a different `_vendor` already imported is an error.
 """
 
 import importlib
@@ -18,10 +28,10 @@ import importlib.util
 import os
 import sys
 from types import ModuleType
+from typing import TYPE_CHECKING
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-if HERE not in sys.path:
-    sys.path.insert(0, HERE)
+VENDOR_DIR = os.path.join(HERE, "_vendor")
 
 INSTALLED = "galaxy.tool_util.patches"
 VENDORED = "_vendor.galaxy_tool_patches"
@@ -29,9 +39,30 @@ VENDORED = "_vendor.galaxy_tool_patches"
 SUBMODULES = ("checks", "codes", "collection", "database", "engine", "hg", "keys", "model", "xmlutil")
 
 
+def _vendor_package() -> ModuleType:
+    """tools/_vendor as the package `_vendor`, loaded by file location."""
+    init = os.path.join(VENDOR_DIR, "__init__.py")
+    module = sys.modules.get("_vendor")
+    if module is not None:
+        if os.path.realpath(getattr(module, "__file__", None) or "") != os.path.realpath(init):
+            raise ImportError(f"another _vendor module is already imported ({module!r}), not {VENDOR_DIR}")
+        return module
+    spec = importlib.util.spec_from_file_location("_vendor", init, submodule_search_locations=[VENDOR_DIR])
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["_vendor"] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        del sys.modules["_vendor"]
+        raise
+    return module
+
+
 def _import_package() -> tuple[str, ModuleType]:
     importlib.import_module("galaxy.tool_util")  # galaxy-tool-util itself, which the vendored copy needs as well
     if importlib.util.find_spec(INSTALLED) is None:
+        _vendor_package()
         return VENDORED, importlib.import_module(VENDORED)
     return INSTALLED, importlib.import_module(INSTALLED)
 
@@ -39,12 +70,16 @@ def _import_package() -> tuple[str, ModuleType]:
 NAME, package = _import_package()
 SOURCE = "galaxy-tool-util" if NAME == INSTALLED else "vendored"
 
-checks = importlib.import_module(f"{NAME}.checks")
-codes = importlib.import_module(f"{NAME}.codes")
-collection = importlib.import_module(f"{NAME}.collection")
-database = importlib.import_module(f"{NAME}.database")
-engine = importlib.import_module(f"{NAME}.engine")
-hg = importlib.import_module(f"{NAME}.hg")
-keys = importlib.import_module(f"{NAME}.keys")
-model = importlib.import_module(f"{NAME}.model")
-xmlutil = importlib.import_module(f"{NAME}.xmlutil")
+if TYPE_CHECKING:
+    # mypy reads Galaxy's types from the vendored copy (pyproject.toml leaves the copy's own errors to Galaxy).
+    from _vendor.galaxy_tool_patches import checks, codes, collection, database, engine, hg, keys, model, xmlutil
+else:
+    checks = importlib.import_module(f"{NAME}.checks")
+    codes = importlib.import_module(f"{NAME}.codes")
+    collection = importlib.import_module(f"{NAME}.collection")
+    database = importlib.import_module(f"{NAME}.database")
+    engine = importlib.import_module(f"{NAME}.engine")
+    hg = importlib.import_module(f"{NAME}.hg")
+    keys = importlib.import_module(f"{NAME}.keys")
+    model = importlib.import_module(f"{NAME}.model")
+    xmlutil = importlib.import_module(f"{NAME}.xmlutil")

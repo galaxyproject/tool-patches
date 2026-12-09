@@ -4,8 +4,10 @@
 
 Fetches only that directory and Galaxy's LICENSE.txt at GALAXY_REF (a full commit SHA; a commit reachable only from a
 pull request head works) with a shallow, blob-less git fetch into a temporary directory, replaces the vendored tree
-and tools/_vendor/LICENSE.txt, and rewrites the commit and commit date in tools/_vendor/VENDORED.md. Running it at the
-vendored commit changes nothing. Never edit the vendored files by hand: change Galaxy and re-sync.
+and tools/_vendor/LICENSE.txt, and rewrites the commit and commit date in tools/_vendor/VENDORED.md. It checks all of
+that (VENDORED.md's lines included) and writes the new files beside the old ones before it replaces any, so a failure
+leaves the old files whole. Running it at the vendored commit changes nothing. tools/_vendor/__init__.py is ours and
+left alone. Never edit the vendored files by hand: change Galaxy and re-sync.
 """
 
 import argparse
@@ -13,6 +15,7 @@ import io
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -67,27 +70,64 @@ def _safe_relative(name):
     return os.path.join(*parts)
 
 
-def install(sha, date, files):
-    prefix = SOURCE_DIR + "/"
-    package = {_safe_relative(name[len(prefix) :]): data for name, data in files.items() if name.startswith(prefix)}
-    if "__init__.py" not in package or SOURCE_LICENSE not in files:
-        raise SystemExit(f"{SOURCE_DIR}/__init__.py or {SOURCE_LICENSE} is missing at {sha}")
-    shutil.rmtree(PACKAGE, ignore_errors=True)
-    for rel, data in sorted(package.items()):
-        dest = os.path.join(PACKAGE, rel)
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        with open(dest, "wb") as fh:
-            fh.write(data)
-    with open(LICENSE, "wb") as fh:
-        fh.write(files[SOURCE_LICENSE])
-    with open(VENDORED_MD, encoding="utf-8") as fh:
+def _vendored_md(path, sha, date):
+    """VENDORED.md's text with the commit and commit date lines rewritten; exits when it doesn't have one of each."""
+    with open(path, encoding="utf-8") as fh:
         text = fh.read()
     new, n_commit = _COMMIT_LINE.subn(lambda m: f"{m.group(1)}`{sha}`", text)
     new, n_date = _DATE_LINE.subn(lambda m: f"{m.group(1)}{date}", new)
     if n_commit != 1 or n_date != 1:
-        raise SystemExit(f"{VENDORED_MD}: expected one '- Commit: `SHA`' line and one '- Commit date: ' line")
-    with open(VENDORED_MD, "w", encoding="utf-8") as fh:
-        fh.write(new)
+        raise SystemExit(f"{path}: expected one '- Commit: `SHA`' line and one '- Commit date: ' line")
+    return new
+
+
+def _stage(path, data):
+    """A temporary file beside path holding data, to os.replace() onto path."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".vendor-sync-")
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+    os.chmod(tmp, stat.S_IMODE(os.stat(path).st_mode) if os.path.exists(path) else 0o644)
+    return tmp
+
+
+def install(sha, date, files, vendor=VENDOR):
+    """Replace vendor/galaxy_tool_patches/ and vendor/LICENSE.txt with files and rewrite the commit lines of
+    vendor/VENDORED.md; returns the number of package files. Everything is checked and written beside the old files
+    before anything is replaced, and the new tree is renamed into place, so a failure leaves the old files whole."""
+    package_dir = os.path.join(vendor, os.path.basename(PACKAGE))
+    license_path = os.path.join(vendor, os.path.basename(LICENSE))
+    md_path = os.path.join(vendor, os.path.basename(VENDORED_MD))
+    prefix = SOURCE_DIR + "/"
+    package = {_safe_relative(name[len(prefix) :]): data for name, data in files.items() if name.startswith(prefix)}
+    if "__init__.py" not in package or SOURCE_LICENSE not in files:
+        raise SystemExit(f"{SOURCE_DIR}/__init__.py or {SOURCE_LICENSE} is missing at {sha}")
+    vendored_md = _vendored_md(md_path, sha, date)
+    staging = tempfile.mkdtemp(dir=vendor, prefix=".vendor-sync-")
+    staged = []
+    try:
+        new, old = os.path.join(staging, "new"), os.path.join(staging, "old")
+        for rel, data in sorted(package.items()):
+            dest = os.path.join(new, rel)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, "wb") as fh:
+                fh.write(data)
+        staged = [(_stage(license_path, files[SOURCE_LICENSE]), license_path)]
+        staged.append((_stage(md_path, vendored_md.encode("utf-8")), md_path))
+        if os.path.exists(package_dir):
+            os.rename(package_dir, old)
+        try:
+            os.rename(new, package_dir)
+        except BaseException:
+            if os.path.exists(old):
+                os.rename(old, package_dir)
+            raise
+        for tmp, path in staged:
+            os.replace(tmp, path)
+    finally:
+        for tmp, _ in staged:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        shutil.rmtree(staging)
     return len(package)
 
 
