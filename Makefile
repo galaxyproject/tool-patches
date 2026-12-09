@@ -10,15 +10,18 @@ DOCS_PORT ?= 8351
 # vendor-sync: the Galaxy commit to vendor tools/_vendor/galaxy_tool_patches/ from (a full SHA), and its git remote
 GALAXY_REF ?=
 GALAXY_REMOTE ?= https://github.com/galaxyproject/galaxy.git
+# parity: --deep (each patch file's deep lint too) when content clones are in .clones/
+PARITY_ARGS ?= $(if $(wildcard .clones/*),--deep)
 
 export PYTHONDONTWRITEBYTECODE := 1
 
-.PHONY: help lint ruff mypy lint-patches lint-deep test format digest vendor-sync docs-serve
+.PHONY: help lint ruff mypy lint-patches lint-deep test parity format digest vendor-sync docs-serve
 
 help:
 	@echo "lint         ruff, ruff format --check, mypy, and lint of every patch file"
 	@echo "lint-deep    lint, plus evaluate each file on the contents it names (needs content clones; DEEP_ARGS=\"--repo OWNER/NAME=PATH\")"
 	@echo "test         the tests of the lint rules (tests/)"
+	@echo "parity       compare Galaxy's tool patch package with our tooling and print every difference (PARITY_ARGS=--deep)"
 	@echo "vendor-sync  re-vendor Galaxy's tool patch package at a commit (GALAXY_REF=SHA [GALAXY_REMOTE=URL])"
 	@echo "format       ruff --fix and ruff format"
 	@echo "digest       print the digest collection.yml should carry"
@@ -42,6 +45,9 @@ lint-deep:
 
 test:
 	$(PY) -I -B -m unittest discover -s tests
+
+parity:
+	$(PY) -I -B tests/test_galaxy_parity.py $(PARITY_ARGS)
 
 format:
 	$(RUFF) check --no-cache --fix tools tests
