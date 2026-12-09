@@ -270,7 +270,7 @@ def evaluate_file(data, root, tool_path=None, galaxy_series=None, with_model=Tru
 
 
 def iter_patch_files(collection_root):
-    """Every .yml file under patches/, in the digest's order."""
+    """Every .yml file under patches/, directories and names sorted."""
     base = os.path.join(collection_root, "patches")
     for d, _, files in sorted(os.walk(base)):
         for f in sorted(files):
@@ -279,24 +279,16 @@ def iter_patch_files(collection_root):
 
 
 def collection_digest(collection_root):
-    """sha256 over every patches/**/*.yml file: relative path, NUL, raw sha256 of the file's bytes."""
-    h = hashlib.sha256()
-    for p in iter_patch_files(collection_root):
-        h.update(os.path.relpath(p, collection_root).encode() + b"\0")
-        with open(p, "rb") as f:
-            h.update(hashlib.sha256(f.read()).digest())
-    return h.hexdigest()
+    """The digest Galaxy computes for the collection (collection_digest; docs/format.md#collectionyml), which
+    collection.yml carries."""
+    return G.collection_digest(collection_root)
 
 
 def key_for_path(path, collection_root):
-    rel = os.path.relpath(os.path.abspath(path), os.path.join(os.path.abspath(collection_root), "patches"))
-    parts = rel.split(os.sep)
-    parts[-1] = parts[-1][: -len(".yml")]
-    if len(parts) == 3 and parts[0] == "_local":
-        return {"owner": None, "repo": None, "tool_id": parts[1], "version": parts[2]}
-    if len(parts) == 4 and not parts[0].startswith("_"):
-        return {"owner": parts[0], "repo": parts[1], "tool_id": parts[2], "version": parts[3]}
-    raise ValueError(f"path is not a key: {rel}")
+    """The key Galaxy's collection walk gives the patch file at path (key_for_path), a tuple; None for a path it
+    doesn't read as a patch file."""
+    rel = os.path.relpath(os.path.abspath(path), os.path.abspath(collection_root))
+    return G.key_for_path(rel.replace(os.sep, "/"))
 
 
 def _scalar_spans(node):
@@ -900,13 +892,11 @@ def lint_comments(text):
 
 
 def lint_key(key):
-    errs = []
-    v = key["version"]
-    if not _VERSION_SAFE.match(v) or v in (".", ".."):
-        errs.append(f"version not path-safe: {v}")
-    if key["owner"] is None and re.match(r"^(CONVERTER_|__)", key["tool_id"]):
-        errs.append("no keys for Galaxy-bundled tools (converters, __internal__ tools)")
-    return errs
+    """A file's key (key_for_path; None when Galaxy doesn't read the path as a patch file): the version is path-safe."""
+    if key is None:
+        return ["path is not a key Galaxy reads (docs/format.md#keys-and-paths)"]
+    v = key[-1]
+    return [] if _VERSION_SAFE.match(v) and v not in (".", "..") else [f"version not path-safe: {v}"]
 
 
 # ---- deep lint: evaluate each file on the contents it names -----------------------------------
@@ -1205,8 +1195,12 @@ def lint_collection(collection_root, contents=None, report=None):
         cerrs.append("format_version must be 1")
     elif not re.fullmatch(r"\d{4}\.\d{2}\.\d{2}", str(c["version"])):
         cerrs.append("version must be a CalVer date YYYY.MM.DD (quoted)")
-    if isinstance(c, dict) and c.get("digest") != collection_digest(collection_root):
-        cerrs.append("digest is stale (run make digest)")
+    if isinstance(c, dict):
+        try:
+            if c.get("digest") != collection_digest(collection_root):
+                cerrs.append("digest is stale (run make digest)")
+        except G.CollectionError as e:
+            cerrs.append(f"Galaxy can't read the collection, so lint can't compute its digest: {e}")
     if cerrs:
         problems["collection.yml"] = cerrs
     return n, problems

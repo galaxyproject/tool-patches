@@ -159,11 +159,6 @@ ALLOWED = {
     ("selectors: fuzz", _LXML_ERROR): "lint appends lxml's error to 'invalid selector …'; Galaxy doesn't",
     ("selectors: repository", _IDENTITY): "the identity attribute message is worded differently",
     ("selectors: fuzz", _IDENTITY): "the identity attribute message is worded differently",
-    # Galaxy's digest is its formula over the files (compare_digest); lint's digest (collection.yml) leaves out the
-    # codes.yml term, which is constant here, as this collection has no codes.yml.
-    ("collection: digest", "lint's digest is Galaxy's formula without the codes.yml term"): (
-        "lint's digest formula has no codes.yml term (this collection has no codes.yml)"
-    ),
 }
 
 # Both refuse, but Galaxy's first error isn't among lint's messages: (categories, Galaxy's message as the signature
@@ -827,11 +822,8 @@ def compare_collection(report):
     for path in checker.iter_patch_files(ROOT):
         rel = os.path.relpath(path, ROOT)
         key = checker.key_for_path(path, ROOT)
-        ours = tuple(v for v in (key["owner"], key["repo"], key["tool_id"], key["version"]) if v is not None)
-        if key["owner"] is None:
-            ours = (G.keys.LOCAL, *ours)
         sig = None
-        if collection.version_file(ours) != rel:
+        if key is None or collection.version_file(key) != rel:
             sig = "lint's key isn't Galaxy's"
         elif loaded.get(rel) is None:
             sig = "Galaxy doesn't load the file"

@@ -20,7 +20,7 @@ Galaxy reads `collection.yml` and `patches/` only, once per process at startup.
 `collection.yml` has exactly the keys `name`, `version`, `format_version` and `digest`.
 
 - `version` is a quoted CalVer date, `"YYYY.MM.DD"`. Set it to the current date in any commit that changes a file under `patches/`. Commits on the same day share one version. Changes to docs or tools alone don't bump it.
-- `digest` is a sha256 over every `patches/**/*.yml` file, walked in sorted order: for each file, the path relative to the repository root, a NUL byte, and the raw sha256 of the file's bytes. `make digest` prints the current value; lint reports `digest is stale` when the stored one differs. Galaxy computes its own digest and doesn't read this field: it is there so that a reviewer sees every change to `patches/` reflected in `collection.yml`.
+- `digest` is the digest Galaxy computes for the collection: a sha256 over every patch file Galaxy reads under `patches/` (exclusions files and `_lost_and_found/` left out), in path order: for each file, the path relative to the repository root, a NUL byte, and the raw sha256 of the file's bytes; then a NUL byte, `codes.yml`, a NUL byte and the hex sha256 of `codes.yml` (empty, as this collection has none). `make digest` prints the current value, from Galaxy's own code; lint reports `digest is stale` when the stored one differs. Galaxy doesn't read this field: it is there so that a reviewer sees every change to `patches/` reflected in `collection.yml`.
 
 <a id="kinds"></a>
 ## Kinds

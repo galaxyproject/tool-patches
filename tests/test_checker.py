@@ -865,12 +865,40 @@ def write_collection(root, files):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
+    metadata = 'name: example/patches\nversion: "2026.12.04"\nformat_version: 1\n'
     with open(os.path.join(root, "collection.yml"), "w") as f:
-        f.write('name: example/patches\nversion: "2026.12.04"\nformat_version: 1\n')
-        f.write(f"digest: {checker.collection_digest(root)}\n")
+        f.write(metadata)  # Galaxy reads collection.yml before it computes the digest, which is over patches/
+    digest = checker.collection_digest(root)
+    with open(os.path.join(root, "collection.yml"), "w") as f:
+        f.write(f"{metadata}digest: {digest}\n")
 
 
 KEY = "example/tools/t/1.0.yml"
+
+
+class CollectionLintTest(unittest.TestCase):
+    def test_path_that_isnt_a_key(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_collection(root, {KEY: patch_yaml.dump(patch()), "example/t/1.0.yml": patch_yaml.dump(patch())})
+            n, problems = checker.lint_collection(root)
+        self.assertEqual(n, 2)
+        self.assertEqual(
+            problems,
+            {
+                os.path.join("patches", "example/t/1.0.yml"): [
+                    "path is not a key Galaxy reads (docs/format.md#keys-and-paths)"
+                ]
+            },
+        )
+
+    def test_digest(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_collection(root, {KEY: patch_yaml.dump(patch())})
+            self.assertEqual(checker.lint_collection(root), (1, {}))
+            with open(os.path.join(root, "patches", KEY), "a") as f:
+                f.write("# changed\n")
+            n, problems = checker.lint_collection(root)
+        self.assertEqual(problems, {"collection.yml": ["digest is stale (run make digest)"]})
 
 
 class CommentLintTest(unittest.TestCase):
