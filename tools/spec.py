@@ -21,10 +21,6 @@ OP_FIELDS = {
 }
 OP_META_KEYS = ("kind", "needed_from")  # optional, next to the op type in each op mapping
 
-# Elements Galaxy reads only one of; add_element refuses to add a second sibling.
-SINGLETONS = frozenset(
-    {"configfiles", "command", "inputs", "outputs", "tests", "requirements", "stdio", "help", "sanitizer", "valid"}
-)
 FORBIDDEN_ROOT_ATTRS = ("id", "version", "profile", "tool_type")
 REQUIREMENT_TAGS = frozenset({"requirements", "requirement", "container"})
 

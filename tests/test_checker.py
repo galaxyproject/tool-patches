@@ -18,7 +18,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 import checker  # noqa: E402
-import engine  # noqa: E402
+import galaxy_patches  # noqa: E402
 import patch_yaml  # noqa: E402
 import spec  # noqa: E402
 
@@ -96,8 +96,11 @@ def present(path, pattern=None, within=None, reason="The sample name has no vali
 
 
 def security(*checks, **changes):
-    """A security file (which this collection's lint refuses as a kind) with one op and the given checks."""
-    return patch(**{"kind": "security", "ops": [SECURITY_OP], "checks": list(checks) or None, **changes})
+    """A security file (which this collection's lint refuses as a kind) with one op and the given checks, without
+    needed_from, which Galaxy takes only in a file with compat ops."""
+    return patch(
+        **{"kind": "security", "needed_from": None, "ops": [SECURITY_OP], "checks": list(checks) or None, **changes}
+    )
 
 
 class StaticLintTest(unittest.TestCase):
@@ -467,7 +470,7 @@ class ChecksLintTest(unittest.TestCase):
 
     def test_first_sanitizer_selector(self):
         # sanitizer[1][@a='v'] is the first sanitizer when it has a='v', not the first sanitizer that has it
-        two = engine.parse_fragment(
+        two = galaxy_patches.xmlutil.parse_fragment(
             '<tool><inputs><param name="x"><sanitizer/><sanitizer invalid_char=""><valid/></sanitizer></param>'
             '<param name="y"><sanitizer invalid_char=""><valid/></sanitizer><sanitizer><valid/></sanitizer></param>'
             "</inputs></tool>"
@@ -550,7 +553,9 @@ class ChecksLintTest(unittest.TestCase):
         self.assertEqual(self.check_problems(security(guard(path))), [f"check 0: {message}"])
         self.assertEqual(checker._lint_selector("op 0", path), [f"op 0: {message}"])
         # lxml's ElementPath matches nothing with it, even where an XPath reading would match
-        tool = engine.parse_fragment('<tool><inputs><param name="x" type="text"><sanitizer/></param></inputs></tool>')
+        tool = galaxy_patches.xmlutil.parse_fragment(
+            '<tool><inputs><param name="x" type="text"><sanitizer/></param></inputs></tool>'
+        )
         self.assertEqual(tool.findall(path), [])
 
     def test_whitespace_outside_quotes(self):
@@ -701,7 +706,7 @@ SANITIZED_PARAM = UNGUARDED.replace(
 
 class CheckEvaluationTest(unittest.TestCase):
     def outcome(self, xml, check):
-        return engine.check_outcome(engine.parse_fragment(xml), check)
+        return checker.check_outcome(galaxy_patches.xmlutil.parse_fragment(xml), check)
 
     def hits(self, xml, check):
         """What an absent check finds, checking that it passes exactly when that is nothing."""
@@ -756,7 +761,7 @@ class CheckEvaluationTest(unittest.TestCase):
 
     def test_check_outcomes(self):
         data = security(check(pattern="nothing"), IDENTIFIER_CHECK, present("command", "echo"), present("help"))
-        root = engine.parse_fragment(UNSANITIZED)
+        root = galaxy_patches.xmlutil.parse_fragment(UNSANITIZED)
         self.assertEqual(
             checker.check_outcomes(data, root),
             {0: (True, []), 1: (False, ["$input1.element_identifier"]), 2: (True, ["echo"]), 3: (False, [])},
@@ -1097,6 +1102,52 @@ S_PATH = "inputs//param[@name='sample_name']/sanitizer"
 S_FIRST = f"{S_PATH}[1]"  # a present check reads the first sanitizer, the one Galaxy reads
 # whole value, end-anchored: the fix's validator, verbatim
 V_PATTERN = r"^\^\[A-Za-z0-9_.-\]\+\$$"
+
+
+class EvaluateFileTest(unittest.TestCase):
+    """evaluate_file on Galaxy's engine: the state, why a mismatch is one (its op numbered in the file), and how deep
+    lint words it on a content the file was written for."""
+
+    RENAME_OP = {
+        "replace_element": {
+            "path": "inputs/param[@name='sample_name']",
+            "old": V_PARAM,
+            "new": '<param name="other" type="text"/>',
+            "occurrences": 1,
+        }
+    }
+    PRINTF_OP = {"replace_text": {"path": "command", "old": "echo", "new": "printf", "occurrences": 1}}
+
+    def evaluate(self, data, kind=None):
+        r = checker.evaluate_file(data, galaxy_patches.xmlutil.parse_fragment(V_TOOL), kind=kind)
+        return r, checker._check_applied("here", r)
+
+    def test_applied(self):
+        r, problem = self.evaluate(patch(ops=[V_OP, self.PRINTF_OP]))
+        self.assertEqual((r["state"], r["param_model"], r["touches_requirements"]), ("applied", "same", False))
+        self.assertNotIn("mismatch", r)
+        self.assertIsNone(problem)
+
+    def test_op_does_not_apply(self):
+        missing = {"replace_text": {"path": "command", "old": "cat", "new": "head", "occurrences": 1}}
+        r, problem = self.evaluate(patch(ops=[self.PRINTF_OP, missing]))
+        self.assertEqual(r["state"], "mismatch")
+        self.assertEqual(r["mismatch"], {"reason": "op_does_not_apply", "op": 1})
+        self.assertEqual(problem, "here: mismatch, expected applied")
+
+    def test_not_idempotent_numbers_the_op_in_the_file(self):
+        # the security unit of a mixed file holds the file's op 1: renaming the parameter its path selects leaves an op
+        # that doesn't read as applied on the patched tool
+        ops = [dict(kind="compat", **self.PRINTF_OP), dict(kind="security", **self.RENAME_OP)]
+        r, problem = self.evaluate(patch(kind="mixed", ops=ops), kind="security")
+        self.assertEqual((r["state"], r["mismatch"]), ("mismatch", {"reason": "not_idempotent", "op": 1}))
+        self.assertEqual(problem, "here: apply is not idempotent: op 1 doesn't read as applied after patching")
+
+    def test_parameter_model_changed(self):
+        integer = {"replace_element": {**V_OP["replace_element"], "new": '<param name="sample_name" type="integer"/>'}}
+        r, problem = self.evaluate(patch(ops=[integer]))
+        self.assertEqual((r["state"], r["mismatch"]), ("mismatch", {"reason": "parameter_model_changed"}))
+        self.assertEqual(problem, "here: parameter model changed after patching")
 
 
 class DeepLintTest(unittest.TestCase):

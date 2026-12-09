@@ -8,10 +8,11 @@ inputs and reports every difference, in four categories:
 
 - format: Galaxy's PatchFile against lint_patch for each patch file under patches/ and each file the tests lint; each
   op (PatchOp against _lint_op) and each check (PatchCheck against _lint_checks) of those files, on its own;
-- ops: for each file and content the tests evaluate (evaluate_file), the state, each op's classification and the
-  patched tree of Galaxy's engine (plan_units, evaluate_unit) against ours, and the tree loaded with every unit applied;
-- checks: each check on each content the tests evaluate it on (engine.check_outcome), and each file's checks on the
-  content it was written for and on the tree loaded from it, Galaxy's check_passes against ours;
+- ops: for each file and content the tests evaluate (evaluate_file, which evaluates on Galaxy's package), the state and
+  the patched tree of Galaxy's engine (plan_units, evaluate_unit) against the tooling's, and the tree loaded with every
+  unit applied; and each op's reach into requirements, lint's rule (which reads the tree) against Galaxy's (the op);
+- checks: each check on each content the tests evaluate it on (checker.check_outcome), and each file's checks on the
+  content it was written for and on the tree loaded from it, Galaxy's check_passes against the tooling's;
 - selectors: each selector the tests and the patch files lint, and a fuzz set, Galaxy's selector validation against
   _lint_selector (verdict and message);
 
@@ -90,6 +91,7 @@ POLICY = {
     r"upstream N: dropped only go with subset: true": _UPSTREAM,
     r"upstream N: variant must be a non-empty string": _UPSTREAM,
     r"upstream N: variant only go with subset: true": _UPSTREAM,
+    r"needed_from is required": "a compat file names the Galaxy series it is needed from; " + _COMPAT_ONLY,
     r"galaxy_change is required": _GALAXY_CHANGE,
     r"galaxy_change N: needs repo and exactly one of \('…', '…'\)": _GALAXY_CHANGE,
     r"provenance is required": _PROVENANCE,
@@ -136,13 +138,11 @@ _IDENTITY = (
     " / lint the selector targets a tool identity attribute"
 )
 ALLOWED = {
-    # Lint takes compat files only (POLICY), so it has no rule for needed_from in a file without compat ops; the
-    # tests' security and mixed files keep the base file's needed_from, which Galaxy refuses there.
-    ("format: files", "galaxy refuses, lint accepts: needed_from is only for files with compat ops"): (
-        "lint has no rule for needed_from without compat ops (it takes compat files only)"
-    ),
     # Galaxy's reason is any non-empty string; lint also refuses white space only and the placeholder TODO.
     ("format: checks", "lint refuses, galaxy accepts: check N: reason must be a non-empty string"): (
+        "lint refuses a blank or TODO reason, Galaxy only an empty one"
+    ),
+    ("format: files", "lint refuses, galaxy accepts: check N: reason must be a non-empty string"): (
         "lint refuses a blank or TODO reason, Galaxy only an empty one"
     ),
     # Deep lint evaluates a mixed file on a content without kind (and at an upstream merge without kind) with every
@@ -286,13 +286,6 @@ _WORDED = (
         "a mixed file of compat ops alone, with checks: Galaxy reports the single kind first, lint the checks (its"
         " rules for mixed files are POLICY: it takes compat files only)",
     ),
-    (
-        ("format: files",),
-        "needed_from is only for files with compat ops",
-        "reason must be a non-empty string",
-        "not wording: lint has no needed_from rule outside compat files (the 'galaxy refuses, lint accepts' entry) and"
-        " refuses these files for a check's TODO reason, which Galaxy accepts (the format: checks entry)",
-    ),
 )
 for _categories, _galaxy, _lint, _reason in _WORDED:
     for _category in _categories:
@@ -329,7 +322,7 @@ def is_policy(message):
 class Corpus:
     files: dict = field(default_factory=dict)  # key -> (item, data): files lint_patch is given
     evaluations: dict = field(default_factory=dict)  # key -> (item, data, root, kind, galaxy_series): evaluate_file
-    check_runs: dict = field(default_factory=dict)  # key -> (item, root, check): engine.check_outcome
+    check_runs: dict = field(default_factory=dict)  # key -> (item, root, check): checker.check_outcome
     selectors: dict = field(default_factory=dict)  # selector -> item: _lint_selector
     tests_run: int = 0
     tests_failed: list = field(default_factory=list)
@@ -387,7 +380,7 @@ class _Capture:
             (checker, "lint_patch"): checker.lint_patch,
             (checker, "evaluate_file"): checker.evaluate_file,
             (checker, "_lint_selector"): checker._lint_selector,
-            (engine, "check_outcome"): engine.check_outcome,
+            (checker, "check_outcome"): checker.check_outcome,
         }
 
         def lint_patch(data):
@@ -404,13 +397,13 @@ class _Capture:
 
         def check_outcome(root, check):
             self.check_run(root, check)
-            return originals[(engine, "check_outcome")](root, check)
+            return originals[(checker, "check_outcome")](root, check)
 
         replacements = {
             (checker, "lint_patch"): lint_patch,
             (checker, "evaluate_file"): evaluate_file,
             (checker, "_lint_selector"): lint_selector,
-            (engine, "check_outcome"): check_outcome,
+            (checker, "check_outcome"): check_outcome,
         }
         for (module, name), fn in replacements.items():
             setattr(module, name, fn)
@@ -539,7 +532,7 @@ def compare_format(report, corpus):
         for check in data.get("checks") if isinstance(data.get("checks"), list) else ():
             checks.setdefault(_key(check), (item, check))
     for _, _, check in corpus.check_runs.values():
-        checks.setdefault(_key(check), ("engine.check_outcome", check))
+        checks.setdefault(_key(check), ("checker.check_outcome", check))
     for item, op in ops.values():
         _, galaxy = _galaxy_validate(G.model.PatchOp, op)
         lint = [e for e in checker._lint_op(0, op) if not is_policy(e)]
@@ -700,29 +693,21 @@ def galaxy_units(data, galaxy_series):
 
 
 def galaxy_evaluate(data, root, galaxy_series):
-    """([(kind, state, input tree, UnitResult or None)], loaded tree): the units as Galaxy evaluates them, each on the
-    tree the ones before leave, and the tree Galaxy loads (without site policy or script guards)."""
+    """([(kind, state, input tree, UnitResult or None, op bodies)], loaded tree): the units as Galaxy's engine
+    evaluates them, each on the tree the ones before leave, and the tree Galaxy loads (without site policy or script
+    guards), from the engine's own functions (plan_units, evaluate_unit) rather than evaluate_patch_file, which the
+    tooling calls."""
     tree = etree.ElementTree(copy.deepcopy(root))
     units = []
     for kind, bodies in galaxy_units(data, galaxy_series):
         if not bodies:
-            units.append((kind, G.engine.SKIPPED, tree, None))
+            units.append((kind, G.engine.SKIPPED, tree, None, bodies))
             continue
         result = G.engine.evaluate_unit(tree, bodies)
-        units.append((kind, result.state, tree, result))
+        units.append((kind, result.state, tree, result, bodies))
         if result.state == G.engine.APPLIED:
             tree = result.tree
     return units, tree
-
-
-def lint_state(r):
-    """evaluate_file's state, read as Galaxy's: applied only when apply is idempotent, the selectors match the same
-    node counts afterwards and the parameter model isn't changed."""
-    if r["state"] == engine.APPLIED and (
-        not r.get("idempotent") or r.get("unstable_selectors") or r.get("param_model") == "changed"
-    ):
-        return engine.MISMATCH
-    return r["state"]
 
 
 def _classify(fn, root, op):
@@ -746,54 +731,48 @@ def _check_shape(check):
     )
 
 
+def _canon(root):
+    return G.xmlutil.canon(root)
+
+
 def compare_ops(report, corpus):
     for item, data, root, kind, galaxy_series in corpus.evaluations.values():
         try:
             units, loaded = galaxy_evaluate(data, root, galaxy_series)
-            bodies = {_key(op): G.model.PatchOp.model_validate(op).body for op in data["ops"]}
         except ValidationError as e:  # Galaxy can't evaluate what our tooling evaluates
             error = galaxy_error(e)
             report.compare("ops: state", item, f"not evaluated: Galaxy refuses an op: {normalize(error)}", error)
             continue
         mixed = data.get("kind") == spec.MIXED
-        if mixed and kind is not None:
-            our_input, ops = checker.unit_root(data, root, kind, galaxy_series), checker.unit_ops(data, kind)
-            unit = [u for u in units if u[0] == kind]
-        else:
-            our_input, ops = root, data["ops"]
-            unit = units
+        unit = [u for u in units if u[0] == kind] if mixed and kind is not None else units
         r = checker.evaluate_file(data, root, None, galaxy_series, with_model=True, kind=kind)
-        ours = lint_state(r)
+        ours = r["state"]
         if len(unit) == 1:
-            theirs, galaxy_input, result = unit[0][1], unit[0][2].getroot(), unit[0][3]
+            theirs, result = unit[0][1], unit[0][3]
         else:  # a mixed file evaluated whole: evaluate_file takes every op as one unit, Galaxy each kind's
-            states = {s for _, s, _, _ in unit}
-            theirs = states.pop() if len(states) == 1 else "+".join(f"{k}:{s}" for k, s, _, _ in unit)
-            galaxy_input, result = root, None
+            states = {u[1] for u in unit}
+            theirs = states.pop() if len(states) == 1 else "+".join(f"{u[0]}:{u[1]}" for u in unit)
+            result = None
         what = f"kind {kind}" if kind else "whole file"
         if ours == theirs:
             report.compare("ops: state", item)
         else:
             shape = "mixed file, " + ("one unit" if kind else "whole") if mixed else "one unit"
             report.compare("ops: state", item, f"{shape}: lint {ours} / galaxy {theirs}", f"{what}: {r}")
-        for i, op in enumerate(ops):
-            op_type = engine.unpack(op)[0]
-            a = _classify(engine.classify, our_input, op)
-            b = _classify(G.engine.classify, galaxy_input, bodies[_key(op)])
-            sig = None if a == b else f"{op_type}: lint {a} / galaxy {b}"
-            report.compare("ops: classification", f"{item} op {i}", sig, what)
-            # lint reads the tree (matched elements and their ancestors, and the fragments); Galaxy the op alone
-            a = _classify(engine.touches_requirements, our_input, op)
-            b = _classify(lambda _, body: G.model.op_touches_requirements(body), galaxy_input, bodies[_key(op)])
-            sig = None if a == b else f"{op_type}: lint {a} / galaxy {b}"
-            report.compare("ops: touches requirements", f"{item} op {i}", sig, what)
+        # lint reads the tree (matched elements and their ancestors, and the fragments); Galaxy the op alone
+        for unit_kind, _, tree, _, bodies in unit:
+            for i, body in enumerate(bodies):
+                a = _classify(engine.touches_requirements, tree.getroot(), body)
+                b = _classify(lambda _, body: G.model.op_touches_requirements(body), tree.getroot(), body)
+                sig = None if a == b else f"{type(body).__name__}: lint {a} / galaxy {b}"
+                report.compare("ops: touches requirements", f"{item} {unit_kind} op {i}", sig, what)
         patched = r.get("_patched")
         if patched is not None and result is not None and result.tree is not None:
-            same = engine.canon(patched) == engine.canon(result.tree.getroot())
+            same = _canon(patched) == _canon(result.tree.getroot())
             report.compare("ops: patched tree", item, None if same else "canonical trees differ", what)
         if kind is None:
             ours_loaded = checker.loaded_root(data, root, galaxy_series)
-            same = engine.canon(ours_loaded) == engine.canon(loaded.getroot())
+            same = _canon(ours_loaded) == _canon(loaded.getroot())
             report.compare("ops: loaded tree", item, None if same else "canonical trees differ", what)
             if data.get("checks"):
                 compare_file_checks(report, item, data, root, ours_loaded, loaded.getroot())
@@ -807,7 +786,7 @@ def compare_file_checks(report, item, data, root, ours_loaded, galaxy_loaded):
                 sig = f"not evaluated: Galaxy refuses the check: {normalize(error)}"
                 report.compare(f"checks: file on {role} content", f"{item} check {i}", sig, error)
                 continue
-            a = _passes(lambda r, c: engine.check_outcome(r, c)[0], ours_root, check)
+            a = _passes(lambda r, c: checker.check_outcome(r, c)[0], ours_root, check)
             b = _passes(G.checks.check_passes, galaxy_root, parsed)
             sig = None if a == b else f"{role}, {_check_shape(check)}: lint {a} / galaxy {b}"
             report.compare(f"checks: file on {role} content", f"{item} check {i}", sig)
@@ -820,7 +799,7 @@ def compare_checks(report, corpus):
             sig = f"not evaluated: Galaxy refuses the check: {normalize(error)}"
             report.compare("checks: tests' evaluations", item, sig, error)
             continue
-        a = _passes(lambda r, c: engine.check_outcome(r, c)[0], root, check)
+        a = _passes(lambda r, c: checker.check_outcome(r, c)[0], root, check)
         b = _passes(G.checks.check_passes, root, parsed)
         sig = None if a == b else f"{_check_shape(check)}: lint {a} / galaxy {b}"
         report.compare("checks: tests' evaluations", item, sig)
@@ -1011,7 +990,6 @@ CATEGORIES = (
     "selectors: repository",
     "selectors: fuzz",
     "ops: state",
-    "ops: classification",
     "ops: touches requirements",
     "ops: patched tree",
     "ops: loaded tree",

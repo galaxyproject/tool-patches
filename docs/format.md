@@ -82,7 +82,7 @@ So **a new field that changes whether or how ops apply goes inside `ops`, where 
 | `reproducibility` | `identical` | yes | compat ops never change job results; see [Reproducibility](#reproducibility) |
 | `reproducibility_doc` | string | yes | which jobs the patch affects and how; non-empty, not `TODO` |
 | `reproducibility_reason` | string | yes, as `identical` is below every [proposed level](#security-the-fix-may-change-what-jobs-do) | one sentence on why the outputs are unchanged; non-empty, not `TODO` |
-| `param_model` | `unknown` | no | skips deep lint's parameter-model comparison; only for a tool whose parameter model can't be built |
+| `param_model` | `unknown` | no | deep lint doesn't report the parameter model of the unpatched tool as one that can't be built; Galaxy ignores the field, and a patch that changes a parameter model it can build doesn't apply either way |
 | `ops` | list | yes | non-empty; see [Ops](#ops) |
 | `checks` | list | no | security files, and mixed files' security units, only; so lint refuses it in this collection today; see [checks](#checks) |
 | `provenance` | mapping | yes | the contents the file was written for; string keys only (Galaxy drops a `provenance` with others, such as an unquoted `on:`); see [provenance](#provenance) |
@@ -355,7 +355,7 @@ Single-line values are plain, or quoted where YAML needs it. To see a value as t
 <a id="how-a-file-is-evaluated"></a>
 ## How a file is evaluated
 
-Each op is classified on the expanded tree. The post-image is checked first, because insertions often have `old` inside `new`.
+Galaxy's patch package evaluates a file (lint, deep lint and `checker.py check` call it; `tools/galaxy_patches.py`). Each op is classified on the expanded tree. The post-image is checked first, because insertions often have `old` inside `new`.
 
 | Op | POST (already fixed) | PRE (ready to apply) |
 |---|---|---|
@@ -374,10 +374,13 @@ Anything else is NEITHER. The file's ops then give one state:
 
 Application is atomic: a later op that no longer classifies as PRE discards the copy, and the state becomes `mismatch`. Version strings get reused and content drifts within one version, so the anchors, not the key, decide whether a patch applies.
 
-Two properties must hold wherever a file is `applied`; `checker.py check` and deep lint check them:
+Three properties hold wherever a file is `applied`: Galaxy reads a patch that breaks one as a `mismatch`, and `checker.py check` and deep lint say which one:
 
-- **Idempotence.** Evaluating the patched tree again gives `already_applied`.
+- **Idempotence.** Every op classifies as POST on the patched tree, so evaluating it again gives `already_applied`.
 - **Selector invariance.** Every `path`/`parent` matches the same number of nodes before and after patching, or fixed content would report `mismatch` instead of `already_applied`.
+- **The same parameter model.** The patched tool's parameters, validators and sanitizers aside, are the unpatched tool's, unless Galaxy can't build the unpatched tool's model (deep lint reports that as `unknown`).
+
+Fragments are parsed without resolving entities. An inserted element takes the indentation of the sibling before it, or of its parent's first child, only when that is white space.
 
 <a id="lint"></a>
 ## Lint
@@ -392,7 +395,7 @@ Two properties must hold wherever a file is `applied`; `checker.py check` and de
 - **Comments**: no comment line, in the header or elsewhere, shaped like metadata ([Header](#header)).
 - **Layout**: key order (top-level, inside each `upstream` entry, inside each check and inside `provenance`) and the [multi-line value](#reading-multi-line-values) style.
 
-`make lint-deep` adds deep lint: for each file it extracts every git content in `provenance.authored_against` from a local git clone (`git archive`, nothing from the clone is run), expands it with Galaxy's macro expansion, and expects `applied`, an idempotent result, stable selectors, no op that reaches into requirements, and an unchanged parameter model. It then evaluates the file at each `upstream` entry's merge commit and expects the entry's `merge_state`, or `already_applied`. A file with [checks](#checks) also has them evaluated on those contents: each must fail on the security contents it was written for (an `absent` check without a `pattern` may pass there when deep lint [proves it can fail](#checks)), and at least one of the file's checks must fail on each of them; every check must pass on the patched tool (also without its compat ops) and at each security upstream merge, or fail there when `provenance.open_upstream` lists it; a problem names the check by its index and the content, with what the check shows there: the text an `absent` check matches, the element an `absent` check without a `pattern` selects, what a `present` check finds where it should fail, or the element of `within` under which it finds nothing. Clones are found as `--repo OWNER/NAME=PATH`, or by repository name under `$TOOL_PATCHES_CLONES` (default `.clones/`):
+`make lint-deep` adds deep lint: for each file it extracts every git content in `provenance.authored_against` from a local git clone (`git archive`, nothing from the clone is run), expands it with Galaxy's macro expansion, and expects `applied` (idempotent, with stable selectors and an unchanged parameter model, as [above](#how-a-file-is-evaluated)), no op that reaches into requirements, and a parameter model Galaxy can build for the unpatched tool (unless the file has `param_model: unknown`). It then evaluates the file at each `upstream` entry's merge commit and expects the entry's `merge_state`, or `already_applied`. A file with [checks](#checks) also has them evaluated on those contents: each must fail on the security contents it was written for (an `absent` check without a `pattern` may pass there when deep lint [proves it can fail](#checks)), and at least one of the file's checks must fail on each of them; every check must pass on the patched tool (also without its compat ops) and at each security upstream merge, or fail there when `provenance.open_upstream` lists it; a problem names the check by its index and the content, with what the check shows there: the text an `absent` check matches, the element an `absent` check without a `pattern` selects, what a `present` check finds where it should fail, or the element of `within` under which it finds nothing. Clones are found as `--repo OWNER/NAME=PATH`, or by repository name under `$TOOL_PATCHES_CLONES` (default `.clones/`):
 
 ```sh
 git clone --bare https://github.com/galaxyproject/tools-iuc.git .clones/tools-iuc
@@ -400,7 +403,7 @@ git clone --bare https://github.com/bgruening/galaxytools.git .clones/galaxytool
 make lint-deep
 ```
 
-`tools/checker.py lint --deep --report PATH` also writes, as JSON, each file's problems and every evaluation: the content (with its commit resolved to the full sha), the state expected and found there, and the checks made on applied content. Two reports compare runs, for example before and after a change to the tooling.
+`tools/checker.py lint --deep --report PATH` also writes, as JSON, each file's problems and every evaluation: the content (with its commit resolved to the full sha), the state expected and found there, why a `mismatch` is one (Galaxy's reason, and the op it is about, numbered in the file), and the checks made on applied content. Two reports compare runs, for example before and after a change to the tooling.
 
 `make test` runs the tests of the lint rules in `tests/`; CI runs them with `make lint`.
 

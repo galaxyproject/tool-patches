@@ -48,7 +48,7 @@ patches/         one .yml per tool version; the path is the key
   <owner>/<repo>/<tool_id>/<version>.yml
 docs/format.md   the file format and the lint rules
 docs/compat.md   the compat patches, by Galaxy change
-tools/           lint, check and apply (tools/checker.py) and the evaluation engine
+tools/           lint, check and apply (tools/checker.py), on Galaxy's tool patch package (tools/galaxy_patches.py)
 tools/_vendor/   Galaxy's tool patch package, vendored until galaxy-tool-util ships it (VENDORED.md)
 tests/           tests of the lint rules (make test); make parity compares Galaxy's package with our tooling
 index.html       the documentation site (make docs-serve), with _sidebar.md and .nojekyll
