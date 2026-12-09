@@ -17,6 +17,9 @@ Repository = "https://github.com/galaxyproject/tool-patches"
 line-length = 120
 target-version = "py310"
 src = ["tools"]
+# Galaxy's tool patch package, copied verbatim (tools/_vendor/VENDORED.md): Galaxy lints it, not this repository.
+extend-exclude = ["tools/_vendor"]
+force-exclude = true
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
@@ -38,3 +41,5 @@ ignore_missing_imports = true
 mypy_path = "tools"
 explicit_package_bases = true
 files = ["tools", "tests"]
+# Galaxy's tool patch package, copied verbatim (tools/_vendor/VENDORED.md); tools/galaxy_patches.py imports it by name.
+exclude = ["^tools/_vendor/"]
