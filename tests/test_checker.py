@@ -1,5 +1,5 @@
-"""Tests of the lint rules in tools/checker.py: upstream entries, provenance, header lines, layout, and deep lint on a
-small git repository built for the test.
+"""Tests of the lint rules in tools/checker.py: upstream entries, provenance, checks, header lines, layout, and deep lint
+on a small git repository built for the test.
 
     python -I -B -m unittest discover -s tests     (or: make test)
 """
@@ -18,7 +18,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 import checker  # noqa: E402
+import engine  # noqa: E402
 import patch_yaml  # noqa: E402
+import spec  # noqa: E402
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
 
@@ -30,6 +32,7 @@ BASE = {
     "upstream": [],
     "reproducibility": "identical",
     "reproducibility_doc": "Jobs write the same bytes. Other jobs are unchanged.",
+    "reproducibility_reason": "A copy holds the same bytes as the link.",
     "ops": [{"replace_text": {"path": "command", "old": "ln -s", "new": "cp", "occurrences": 1}}],
     "provenance": {
         "authored_against": [{"repo": "example/tools", "commit": SHA, "path": "tools/t/t.xml"}],
@@ -74,6 +77,29 @@ def mixed(authored_against):
     )
 
 
+# A security op quoting $input, and an absent check for the unquoted $input it fixes.
+SECURITY_OP = {"replace_text": {"path": "command", "old": "$input", "new": "'$input'", "occurrences": 1}}
+
+
+def check(path="command", pattern=r"(?<!')\$input\b", reason="The input's path reaches the shell unquoted."):
+    return {"absent": {"path": path, "pattern": pattern, "reason": reason}}
+
+
+def guard(path, reason="The sample name's sanitizer can be switched off."):
+    """An absent check without a pattern: it fails when its path selects any element."""
+    return {"absent": {"path": path, "reason": reason}}
+
+
+def present(path, pattern=None, within=None, reason="The sample name has no validator keeping it out of the shell."):
+    body = {"within": within, "path": path, "pattern": pattern, "reason": reason}
+    return {"present": {k: v for k, v in body.items() if v is not None}}
+
+
+def security(*checks, **changes):
+    """A security file (which this collection's lint refuses as a kind) with one op and the given checks."""
+    return patch(**{"kind": "security", "ops": [SECURITY_OP], "checks": list(checks) or None, **changes})
+
+
 class StaticLintTest(unittest.TestCase):
     def assertClean(self, data):
         self.assertEqual(checker.lint_patch(data), [])
@@ -115,6 +141,24 @@ class StaticLintTest(unittest.TestCase):
 
     def test_unknown_upstream_key(self):
         self.assertProblem(patch(upstream=[upstream(state="applied")]), "upstream 0: needs")
+
+    # ---- reproducibility_reason and galaxy_change (rules Galaxy's lenient loading left to lint) ----
+
+    def test_reproducibility_reason_non_empty(self):
+        self.assertClean(patch(reproducibility_reason="Jobs write the same bytes."))
+        for bad in ("", "  ", "TODO", 5, ["a reason"]):
+            self.assertProblem(patch(reproducibility_reason=bad), "reproducibility_reason must be a non-empty string")
+
+    def test_galaxy_change_required(self):
+        self.assertProblem(patch(galaxy_change=None), "galaxy_change is required")
+
+    def test_galaxy_change_has_one_ref(self):
+        self.assertClean(patch(galaxy_change=[{"repo": "galaxyproject/galaxy", "commit": "64360a61721"}]))
+        for entry in (
+            {"repo": "galaxyproject/galaxy"},
+            {"repo": "galaxyproject/galaxy", "pr": 25005, "commit": "64360a61721"},
+        ):
+            self.assertProblem(patch(galaxy_change=[entry]), "galaxy_change 0: needs repo and exactly one of")
 
     # ---- provenance ----
 
@@ -158,6 +202,53 @@ class StaticLintTest(unittest.TestCase):
     def test_authored_against_without_kind(self):
         self.assertClean(patch(provenance={"authored_against": [authored()]}))
 
+    # ---- op selectors ----
+
+    def test_op_selector(self):
+        op = BASE["ops"][0]["replace_text"]
+        for path in ("@name", "command["):
+            data = patch(ops=[{"replace_text": {**op, "path": path}}])
+            self.assertProblem(data, f"op 0: invalid selector {path!r}")
+        for path in ("{", "{}", "{a"):
+            data = patch(ops=[{"replace_text": {**op, "path": path}}])
+            self.assertProblem(data, f"op 0: namespaced name outside a quoted value in selector {path!r}")
+
+    def test_op_selector_tag_names(self):
+        # a step after one that selects nothing is never compared, so lxml's own parse doesn't see its tag name
+        op = BASE["ops"][0]["replace_text"]
+        data = patch(ops=[{"replace_text": {**op, "path": "inputs/param x"}}])
+        self.assertProblem(data, "op 0: whitespace outside a quoted value in selector 'inputs/param x'")
+        add = {"add_element": {"parent": " inputs", "new": "<x/>", "position": "last", "occurrences": 1}}
+        self.assertProblem(patch(ops=[add]), "op 0: whitespace outside a quoted value in selector ' inputs'")
+        for path, name in (("inputs/9x", "9x"), ("inputs/1a", "1a"), ("inputs/param[1a]", "1a")):
+            data = patch(ops=[{"replace_text": {**op, "path": path}}])
+            self.assertProblem(data, f"op 0: invalid tag name {name!r} in selector {path!r}")
+        add = {"add_element": {"parent": "inputs/{a}", "new": "<x/>", "position": "last", "occurrences": 1}}
+        self.assertProblem(patch(ops=[add]), "op 0: namespaced name outside a quoted value in selector 'inputs/{a}'")
+
+    def test_position_child_selector(self):
+        # the child path of before:/after: is validated as op paths are
+        def add(position):
+            body = {"parent": "inputs", "new": '<param name="y" type="text"/>', "position": position, "occurrences": 1}
+            return patch(ops=[{"add_element": body}])
+
+        for position, problem in (
+            ("before:param[", "op 0 position: invalid selector 'param['"),
+            ("after:param/1a", "op 0 position: invalid tag name '1a' in selector 'param/1a'"),
+            ("after:param[@type!='data']", "op 0 position: '!=' is not supported by lxml's ElementPath"),
+            ("before:param[@1x]", "op 0 position: invalid attribute name '1x' in selector 'param[@1x]'"),
+            ("before:param x", "op 0 position: whitespace outside a quoted value in selector 'param x'"),
+        ):
+            self.assertProblem(add(position), problem)
+        for position in ("first", "last", "before:param[@name='x']", "after:param[1]", "after:param[@name='a b']"):
+            self.assertFalse(any("position" in e for e in checker.lint_patch(add(position))), position)
+        # the parent itself is no child to insert next to
+        for position in ("before:.", "after:.[@a]", "before:[1]"):
+            self.assertProblem(
+                add(position), "op 0: position must be first, last, before:<child path> or after:<child path>"
+            )
+        self.assertFalse(any("position" in e for e in checker.lint_patch(add("after:./param"))))
+
     def test_authored_against_kind_only_in_mixed_file(self):
         self.assertProblem(
             patch(provenance={"authored_against": [authored(kind="compat")]}), "kind is only for a mixed file"
@@ -168,6 +259,598 @@ class StaticLintTest(unittest.TestCase):
     def test_authored_against_kind_values(self):
         self.assertProblem(mixed([authored(kind="mixed")]), "provenance.authored_against 0: kind must be one of")
         self.assertProblem(mixed([authored(kind="python2to3")]), "the file has no python2to3 ops")
+
+
+# Galaxy's rule, which its lenient loading dropped (checker.reason_below_proposal): a level below the static proposal
+# needs a reproducibility_reason. This collection lints compat files only, which are identical, below every proposal;
+# the other kinds are tested on the rule itself.
+BELOW = "reproducibility below the proposed 'unusual_inputs' needs reproducibility_reason"
+COMMAND_OP = {"replace_text": {"path": "command", "old": "ln -s", "new": "cp", "occurrences": 1}}
+VALIDATOR_OP = {
+    "add_element": {
+        "parent": ".//param[@name='x']",
+        "new": '<validator type="regex">[a-z]+\\Z</validator>',
+        "position": "last",
+        "occurrences": 1,
+    }
+}
+
+
+class ReasonBelowProposalTest(unittest.TestCase):
+    def test_compat_file_below_the_proposal_needs_a_reason(self):
+        self.assertIn(BELOW, checker.lint_patch(patch(reproducibility_reason=None)))
+        self.assertEqual(checker.lint_patch(patch()), [])
+
+    def test_level_at_or_above_the_proposal_needs_no_reason(self):
+        for level in ("unusual_inputs", "ordinary_inputs"):
+            self.assertIsNone(
+                checker.reason_below_proposal(security(reproducibility=level, reproducibility_reason=None))
+            )
+        data = security(reproducibility="rejects_inputs", reproducibility_reason=None)
+        self.assertEqual(checker.reason_below_proposal(data), BELOW)
+        self.assertIsNone(checker.reason_below_proposal(dict(data, reproducibility_reason="Only bad names fail.")))
+        self.assertIsNone(checker.reason_below_proposal(dict(data, ops=[VALIDATOR_OP])))
+
+    def test_python2to3_file_is_exempt(self):
+        self.assertIsNone(checker.reason_below_proposal(patch(kind="python2to3", reproducibility_reason=None)))
+
+    def test_mixed_file_governs_only_its_security_ops(self):
+        ops = [dict(kind="security", **VALIDATOR_OP), dict(kind="compat", **COMMAND_OP)]
+        data = patch(kind="mixed", ops=ops, reproducibility="rejects_inputs", reproducibility_reason=None)
+        self.assertIsNone(checker.reason_below_proposal(data))
+        ops = [dict(kind="security", **COMMAND_OP), dict(kind="compat", **VALIDATOR_OP)]
+        self.assertEqual(checker.reason_below_proposal(dict(data, ops=ops)), BELOW)
+
+    def test_mixed_file_without_security_ops_governs_all_its_ops(self):
+        ops = [dict(kind="python2to3", **COMMAND_OP), dict(kind="compat", **VALIDATOR_OP)]
+        data = patch(kind="mixed", ops=ops, reproducibility_reason=None)
+        self.assertEqual(checker.reason_below_proposal(data), BELOW)
+
+    def test_galaxy_proposal(self):
+        def op(kind, **body):
+            return {kind: {"occurrences": 1, **body}}
+
+        cases = [
+            (COMMAND_OP, "unusual_inputs"),
+            (VALIDATOR_OP, "rejects_inputs"),
+            # the selector's last step, predicates stripped, and each fragment's root tag; structural tags don't count
+            (
+                op("replace_text", path=".//param[@name='x']/validator[@type='regex']", old="a", new="b"),
+                "rejects_inputs",
+            ),
+            (op("replace_text", path=".//conditional/when/param/sanitizer/valid", old="a", new="b"), "unusual_inputs"),
+            (
+                op("add_element", parent=".//sanitizer/valid", new='<remove value="x"/>', position="last"),
+                "unusual_inputs",
+            ),
+            # a fragment's root tag only: a param holding a validator is an ordinary change
+            (
+                op(
+                    "replace_element",
+                    path=".//param[@name='x']",
+                    old='<param name="x"/>',
+                    new='<param name="x"><validator type="regex">a</validator></param>',
+                ),
+                "ordinary_inputs",
+            ),
+            (op("replace_text", path=".//requirements/requirement", old="1", new="2"), "ordinary_inputs"),
+            (
+                op(
+                    "add_element",
+                    parent=".",
+                    new="<requirements><container>x</container></requirements>",
+                    position="last",
+                ),
+                "ordinary_inputs",
+            ),
+            (op("replace_text", path="help", old="a", new="b"), "ordinary_inputs"),
+        ]
+        for o, level in cases:
+            self.assertEqual(checker.galaxy_propose_level([o]), level, o)
+        self.assertEqual(checker.galaxy_propose_level([VALIDATOR_OP, COMMAND_OP]), "unusual_inputs")
+
+    def test_ops_other_rules_refuse_are_not_judged(self):
+        data = patch(reproducibility_reason=None, ops=[{"replace_text": dict(COMMAND_OP["replace_text"], path="{")}])
+        self.assertNotIn(BELOW, checker.lint_patch(data))
+
+
+class ChecksLintTest(unittest.TestCase):
+    """Static lint of checks. Lint refuses security and mixed files in this collection, so these look only at the
+    problems about checks."""
+
+    def check_problems(self, data):
+        return [e for e in checker.lint_patch(data) if e.startswith("check")]
+
+    def assertChecksClean(self, data):
+        self.assertEqual(self.check_problems(data), [])
+
+    def assertCheckProblem(self, data, fragment):
+        errs = self.check_problems(data)
+        self.assertTrue(any(fragment in e for e in errs), f"no problem containing {fragment!r} in {errs}")
+
+    def test_security_file_with_checks(self):
+        self.assertChecksClean(security(check()))
+        self.assertChecksClean(security(check(), check(path="configfiles/configfile[@name='script']", pattern="x")))
+
+    def test_mixed_file_with_security_ops(self):
+        data = mixed([authored(kind="security")])
+        data["checks"] = [check()]
+        self.assertChecksClean(data)
+
+    def test_refused_elsewhere(self):
+        self.assertCheckProblem(patch(checks=[check()]), "may carry checks; this is a compat file")
+        data = mixed([authored(kind="compat")])
+        data["ops"] = data["ops"][1:]
+        data["checks"] = [check()]
+        self.assertCheckProblem(data, "this is a mixed file without security ops")
+        self.assertCheckProblem(security(check(), ops=None), "this is a security file without ops")
+        self.assertCheckProblem(patch(kind="python2to3", checks=[check()]), "this is a python2to3 file")
+        # the compat file a collection holds today: refused however the checks are written
+        self.assertEqual(len(self.check_problems(patch(checks="x"))), 1)
+
+    def test_non_empty_list(self):
+        self.assertCheckProblem(security(checks=[]), "checks must be a non-empty list")
+        self.assertCheckProblem(security(checks={"absent": check()["absent"]}), "checks must be a non-empty list")
+
+    def test_one_check_type(self):
+        self.assertCheckProblem(security({"exists": check()["absent"]}), "check 0: unknown check exists")
+        self.assertCheckProblem(security({**check(), "kind": "security"}), "check 0: a check must be a single")
+        self.assertCheckProblem(security(check(), "absent"), "check 1: a check must be a single")
+
+    def test_exact_fields(self):
+        body = check()["absent"]
+        for bad in ({k: v for k, v in body.items() if k != "reason"}, {**body, "flags": "i"}, None):
+            self.assertCheckProblem(security({"absent": bad}), "check 0 absent: fields must be ['path', 'pattern'")
+
+    def test_fields_are_strings(self):
+        for k in spec.CHECK_FIELDS["absent"]:
+            self.assertCheckProblem(security({"absent": {**check()["absent"], k: 1}}), f"check 0: {k} must be a string")
+        for k in spec.CHECK_ORDER:
+            body = {**present("validator", "x", within=".//param")["present"], k: 1}
+            self.assertCheckProblem(security({"present": body}), f"check 0: {k} must be a string")
+
+    def test_present_fields(self):
+        self.assertChecksClean(
+            security(present(".//param[@name='sample_name']/validator", r"^\^\[A-Za-z0-9_.-\]\+\$$"))
+        )
+        self.assertChecksClean(security(present(".//param[@name='sample_name']/sanitizer[1][@invalid_char='']")))
+        self.assertChecksClean(security(present("validator", "x", within=".//param[@type='text']")))
+        message = (
+            "check 0 present: fields must be ['within', 'path', 'pattern', 'reason'] (within and pattern optional)"
+        )
+        for body in ({"path": "validator"}, {"reason": "r"}, {**present("validator")["present"], "flags": "i"}):
+            self.assertCheckProblem(security({"present": body}), message)
+
+    def test_absent_without_pattern(self):
+        self.assertChecksClean(security(guard("inputs//param[@name='sample_name']/sanitizer[@sanitize]")))
+        self.assertChecksClean(security(guard("options[@sanitize]"), check()))
+        message = "check 0 absent: fields must be ['path', 'pattern', 'reason'] (pattern optional)"
+        for body in ({"reason": "r"}, {"path": "command"}, {**guard("command")["absent"], "flags": "i"}):
+            self.assertCheckProblem(security({"absent": body}), message)
+        within = {"within": ".", **guard("command")["absent"]}
+        self.assertCheckProblem(security({"absent": within}), "check 0: within is only for present checks")
+        self.assertCheckProblem(security(guard("sanitizer[")), "check 0: invalid selector 'sanitizer['")
+        self.assertCheckProblem(security(guard("command", reason="TODO")), "check 0: reason must be a non-empty")
+
+    def test_present_reads_the_first_sanitizer(self):
+        def message(field):
+            return (
+                "check 0: a param's first <sanitizer> is the only one Galaxy reads: write sanitizer[1] (first predicate)"
+                f" in {field}"
+            )
+
+        for path in (
+            "inputs//param[@name='sample_name']/sanitizer",
+            "inputs//param[@name='sample_name']/sanitizer[@invalid_char='']",
+            "inputs//param[@name='sample_name']/sanitizer[@invalid_char=''][1]",
+            ".//sanitizer/valid",
+            "inputs/param/sanitizer[1]/valid/../../sanitizer",
+        ):
+            self.assertEqual(self.check_problems(security(present(path))), [message("path")])
+        for within in ("inputs//param[@name='sample_name']/sanitizer", ".//sanitizer/valid"):
+            self.assertEqual(self.check_problems(security(present("remove", within=within))), [message("within")])
+        both = present("sanitizer/valid", within=".//param/sanitizer")
+        self.assertEqual(self.check_problems(security(both)), [message("within"), message("path")])
+        for path in (
+            "inputs//param[@name='sample_name']/sanitizer[1]",
+            "inputs//param[@name='sample_name']/sanitizer[1][@invalid_char='']",
+            ".//sanitizer[1]/valid",
+            ".//param[sanitizer]/validator",
+            "inputs/param[@name='sanitizer']/validator",
+            ".//valid",
+        ):
+            self.assertChecksClean(security(present(path)))
+        self.assertChecksClean(security(present("remove", within=".//sanitizer[1]/valid")))
+        # absent checks read every sanitizer, the stricter reading
+        self.assertChecksClean(security(guard("inputs//param[@name='sample_name']/sanitizer[@sanitize]")))
+        self.assertChecksClean(security(check(path=".//sanitizer/valid", pattern="x")))
+
+    def test_first_sanitizer_selector(self):
+        # sanitizer[1][@a='v'] is the first sanitizer when it has a='v', not the first sanitizer that has it
+        two = engine.parse_fragment(
+            '<tool><inputs><param name="x"><sanitizer/><sanitizer invalid_char=""><valid/></sanitizer></param>'
+            '<param name="y"><sanitizer invalid_char=""><valid/></sanitizer><sanitizer><valid/></sanitizer></param>'
+            "</inputs></tool>"
+        )
+        owner = [e.getparent().get("name") for e in two.findall("inputs/param/sanitizer[1][@invalid_char='']")]
+        self.assertEqual(owner, ["y"])
+        self.assertEqual([e.getparent().getparent().get("name") for e in two.findall(".//sanitizer[1]/valid")], ["y"])
+
+    def test_pattern_non_empty(self):
+        self.assertCheckProblem(security(check(pattern="")), "check 0: pattern must be non-empty")
+        self.assertCheckProblem(security(present("validator", "")), "check 0: pattern must be non-empty")
+
+    def test_within(self):
+        self.assertCheckProblem(
+            security({"absent": {"within": ".//param", **check()["absent"]}}), "check 0: within is only for present"
+        )
+        for within in ("", " "):
+            self.assertCheckProblem(
+                security(present("validator", within=within)), "check 0: within must be a non-empty selector"
+            )
+        for within in ("param[", "@name"):
+            self.assertCheckProblem(
+                security(present("validator", within=within)), f"check 0 within: invalid selector {within!r}"
+            )
+        self.assertCheckProblem(
+            security(present("validator", within="{")),
+            "check 0 within: namespaced name outside a quoted value in selector '{'",
+        )
+        self.assertCheckProblem(security(present("validator", within="./@id")), "check 0 within: the selector targets")
+
+    def test_pattern_compiles(self):
+        self.assertCheckProblem(security(check(pattern="(?<!'\\$input")), "check 0: pattern doesn't compile:")
+        self.assertChecksClean(security(check(pattern="(?i)\\$INPUT")))
+
+    def test_path_is_an_ops_selector(self):
+        for path in ("command[", "//command", "/command"):
+            self.assertCheckProblem(security(check(path=path)), f"check 0: invalid selector {path!r}")
+        self.assertCheckProblem(security(check(path="./@id")), "check 0: the selector targets a tool identity")
+        self.assertCheckProblem(security(check(path="@name")), "check 0: invalid selector '@name'")
+        for path in ("{", "{}", "{a", "{urn:x}command"):  # tool XML has no namespaced names
+            self.assertCheckProblem(
+                security(check(path=path)), f"check 0: namespaced name outside a quoted value in selector {path!r}"
+            )
+        for path in (".", "", "./command", "configfiles/configfile", "outputs/data[@name='out']/filter"):
+            self.assertChecksClean(security(check(path=path)))
+
+    def test_selector_tag_names(self):
+        # every tag name a step names, predicates included, is one lxml accepts; attribute names, compared values,
+        # positions and functions aren't tag names
+        for path, name in (("inputs/9x", "9x"), ("inputs/param/1a", "1a"), ("inputs/param[1a]", "1a")):
+            message = f"invalid tag name {name!r} in selector {path!r}"
+            self.assertCheckProblem(security(check(path=path)), f"check 0: {message}")
+            self.assertCheckProblem(security(guard(path)), f"check 0: {message}")
+            self.assertCheckProblem(security(present("validator", within=path)), f"check 0 within: {message}")
+        for path in (
+            ".//sanitizer[valid][@sanitize]",
+            "inputs/param[1]",
+            "inputs/param[last()-1]",
+            "inputs/param[@name='1a']",
+            "inputs//param[@type='text']/sanitizer[@sanitize='False']",
+            "inputs/param[@name='a!=b']",
+            "inputs/*/param[.='x']",
+        ):
+            self.assertChecksClean(security(guard(path)))
+            self.assertEqual(checker._lint_selector("op", path), [])
+
+    def test_selector_that_doesnt_tokenize(self):
+        # lxml's parse accepts these where the step before selects nothing; ElementPath's tokenizer refuses the prefix
+        for path, prefix in (("inputs/param[@x:y]", "x"),):
+            message = f"invalid selector {path!r}: prefix {prefix!r} not found in prefix map"
+            self.assertEqual(self.check_problems(security(check(path=path))), [f"check 0: {message}"])
+            self.assertEqual(
+                self.check_problems(security(present("validator", within=path))), [f"check 0 within: {message}"]
+            )
+
+    def test_not_equal_refused(self):
+        path = "inputs//param[@type!='data']/sanitizer[1]"
+        message = f"'!=' is not supported by lxml's ElementPath (it matches nothing): {path}"
+        self.assertEqual(self.check_problems(security(present(path))), [f"check 0: {message}"])
+        self.assertEqual(self.check_problems(security(guard(path))), [f"check 0: {message}"])
+        self.assertEqual(checker._lint_selector("op 0", path), [f"op 0: {message}"])
+        # lxml's ElementPath matches nothing with it, even where an XPath reading would match
+        tool = engine.parse_fragment('<tool><inputs><param name="x" type="text"><sanitizer/></param></inputs></tool>')
+        self.assertEqual(tool.findall(path), [])
+
+    def test_whitespace_outside_quotes(self):
+        # lxml parses these and raises "Empty tag name" only when it evaluates them; [@name = 'x'] works in lxml, but
+        # selectors keep one form
+        for path in ("inputs/param x", "inputs ", " inputs", "inputs/param[@name = 'x']", "inputs/\tparam", "a\nb"):
+            message = f"whitespace outside a quoted value in selector {path!r}"
+            self.assertIn(f"check 0: {message}", self.check_problems(security(guard(path))))
+            self.assertIn(
+                f"check 0 within: {message}", self.check_problems(security(present("validator", within=path)))
+            )
+            self.assertIn(f"op 0: {message}", checker._lint_selector("op 0", path))
+        for path in ("inputs/param[@name='a b']", 'inputs/param[@name="a b"]', 'inputs/param[@name="it\'s x"]'):
+            self.assertEqual(checker._lint_selector("op 0", path), [])
+            self.assertChecksClean(security(guard(path)))
+
+    def test_attribute_names(self):
+        for path, name in (("inputs/param[@1x]", "1x"), ("inputs/param[@1x='v']/validator", "1x")):
+            message = f"invalid attribute name {name!r} in selector {path!r}"
+            self.assertEqual(self.check_problems(security(guard(path))), [f"check 0: {message}"])
+            self.assertEqual(checker._lint_selector("op 0", path), [f"op 0: {message}"])
+        self.assertEqual(
+            checker._lint_selector("op 0", "inputs/param[@{]"),
+            ["op 0: namespaced name outside a quoted value in selector 'inputs/param[@{]'"],
+        )
+
+    def test_namespaced_names(self):
+        # tool XML has no namespaced names; a quote inside the braces would hide what follows from the whitespace scan
+        for path in ("{urn:'x}param x", "{urn:x}inputs/{urn:x}param", "inputs/param[@{urn:x}name]", "inputs/{"):
+            self.assertIn(
+                f"op 0: namespaced name outside a quoted value in selector {path!r}",
+                checker._lint_selector("op 0", path),
+            )
+            self.assertIn(
+                f"check 0: namespaced name outside a quoted value in selector {path!r}",
+                self.check_problems(security(guard(path))),
+            )
+        for path in ("inputs/param[@value='{x}']", 'inputs/param[@value="a{b"]'):
+            self.assertEqual(checker._lint_selector("op 0", path), [])
+
+    def test_needs_a_content_to_be_evaluated_on(self):
+        # a mixed file whose contents are all for its compat unit: its checks would be evaluated on nothing
+        data = mixed([authored(kind="compat")])
+        data["checks"] = [check()]
+        message = "checks need an authored_against content without kind or with kind: security to be evaluated on"
+        self.assertEqual(self.check_problems(data), [message])
+        data["provenance"]["authored_against"].append(authored(commit=SHA[::-1], kind="security"))
+        self.assertChecksClean(data)
+        data["provenance"]["authored_against"] = [authored()]
+        self.assertChecksClean(data)
+
+    # ---- provenance.open_upstream ----
+
+    def open_problems(self, data):
+        return [e for e in checker.lint_patch(data) if "open_upstream" in e]
+
+    def with_open(self, listed, ups=None):
+        """A security file with two checks, an upstream entry (or ups), and open_upstream listing listed."""
+        return security(
+            check(),
+            check(pattern="ln -s"),
+            upstream=[upstream()] if ups is None else list(ups),
+            provenance={"authored_against": [authored()], "open_upstream": listed},
+        )
+
+    def test_open_upstream_clean(self):
+        for listed in ([0], [1], [0, 1]):
+            self.assertEqual(self.open_problems(self.with_open(listed)), [], listed)
+        self.assertEqual(self.open_problems(self.with_open([0], ups=(upstream(kind="security"),))), [])
+
+    def test_open_upstream_is_a_list_of_indexes(self):
+        for listed in ([], 0, "0", [True], ["0"], None):
+            self.assertEqual(
+                self.open_problems(self.with_open(listed)),
+                ["provenance.open_upstream must be a non-empty list of check indexes"],
+                listed,
+            )
+
+    def test_open_upstream_distinct_and_ascending(self):
+        for listed in ([1, 0], [0, 0]):
+            self.assertIn(
+                "provenance.open_upstream: indexes must be distinct and in ascending order",
+                self.open_problems(self.with_open(listed)),
+            )
+
+    def test_open_upstream_in_range(self):
+        self.assertEqual(
+            self.open_problems(self.with_open([0, 2])), ["provenance.open_upstream: no check 2 (the file has 2)"]
+        )
+        self.assertIn(
+            "provenance.open_upstream: no check -1 (the file has 2)", self.open_problems(self.with_open([-1]))
+        )
+
+    def test_open_upstream_only_with_checks(self):
+        data = patch(upstream=[upstream()], provenance={"authored_against": [authored()], "open_upstream": [0]})
+        self.assertEqual(self.open_problems(data), ["provenance.open_upstream is only for a file with checks"])
+
+    def test_open_upstream_needs_a_security_upstream_entry(self):
+        message = "provenance.open_upstream needs an upstream entry without kind or with kind: security"
+        for ups in ((), (upstream(kind="compat"),)):
+            errs = self.open_problems(self.with_open([0], ups=ups))
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn(message, errs[0])
+
+    def test_reason(self):
+        for reason in ("", " ", "TODO"):
+            self.assertCheckProblem(security(check(reason=reason)), "check 0: reason must be a non-empty string")
+
+
+# Galaxy's test fixture identifier_single_unsanitized, and its "fixed" form, which replaces only dots (the example in
+# docs/format.md#checks); then a made-up fix with a real cleaning call, and the check that steps over that call
+# (CONTRIBUTING.md#write-a-check).
+IDENTIFIER = r"\$[!*]?[{(\[]?[ \t]*input1\.element_identifier\b"
+IDENTIFIER_CHECK = {
+    "absent": {
+        "path": "command",
+        "pattern": IDENTIFIER,
+        "reason": "The input's element identifier reaches the shell unsanitized.",
+    }
+}
+CLEANING = r"re\.sub\(r'\[\^\\w\.-\]', '_', str\(\$"
+STEPPING_CHECK = check(pattern=rf"(?<![^\n])(?:{CLEANING}|(?!{CLEANING})[^\n])*?{IDENTIFIER}")
+CLEANED = """<tool><command>
+#set $clean = re.sub(r'[^\\w.-]', '_', str($input1.element_identifier))
+echo 'identifier $clean' > 'output1';
+</command></tool>"""
+UNSANITIZED = "<tool><command>echo 'identifier $input1.element_identifier' > 'output1';</command></tool>"
+SANITIZED = """<tool><command>
+#set $clean_identifier = $input1.element_identifier.replace(".", "_")
+echo 'identifier $clean_identifier' > 'output1';
+</command></tool>"""
+
+
+# A made-up tool with a text parameter, without and with a regular-expression validator.
+UNGUARDED = """<tool><inputs><param name="sample_name" type="text"/></inputs>
+<command>echo '$sample_name' > out</command></tool>"""
+GUARDED = UNGUARDED.replace(
+    '<param name="sample_name" type="text"/>',
+    '<param name="sample_name" type="text"><validator type="regex">^[A-Za-z0-9_.-]+$</validator></param>',
+)
+
+# The made-up tool's text parameter with a sanitizer, whose rules are its attributes and children.
+SANITIZED_PARAM = UNGUARDED.replace(
+    '<param name="sample_name" type="text"/>',
+    '<param name="sample_name" type="text"><sanitizer invalid_char=""/></param>',
+)
+
+
+class CheckEvaluationTest(unittest.TestCase):
+    def outcome(self, xml, check):
+        return engine.check_outcome(engine.parse_fragment(xml), check)
+
+    def hits(self, xml, check):
+        """What an absent check finds, checking that it passes exactly when that is nothing."""
+        passes, found = self.outcome(xml, check)
+        self.assertEqual(passes, not found)
+        return found
+
+    def test_example(self):
+        self.assertEqual(self.hits(UNSANITIZED, IDENTIFIER_CHECK), ["$input1.element_identifier"])
+        for spelling in (
+            "${input1.element_identifier}",
+            "$(input1.element_identifier)",
+            "$[ input1.element_identifier ]",
+            "$!input1.element_identifier",
+        ):
+            respelled = UNSANITIZED.replace("$input1.element_identifier", spelling)
+            self.assertTrue(self.hits(respelled, IDENTIFIER_CHECK), spelling)
+        # replacing dots doesn't clean shell characters: the "fixed" fixture fails the check too
+        self.assertEqual(self.hits(SANITIZED, IDENTIFIER_CHECK), ["$input1.element_identifier"])
+
+    def test_stepping_over_a_cleaning_call(self):
+        self.assertEqual(self.hits(CLEANED, IDENTIFIER_CHECK), ["$input1.element_identifier"])
+        self.assertEqual(self.hits(CLEANED, STEPPING_CHECK), [])
+        self.assertTrue(self.hits(UNSANITIZED, STEPPING_CHECK))
+        self.assertTrue(self.hits(SANITIZED, STEPPING_CHECK))
+        raw_too = CLEANED.replace("element_identifier))", "element_identifier)) + $input1.element_identifier")
+        self.assertTrue(self.hits(raw_too, STEPPING_CHECK))
+        self.assertTrue(
+            self.hits(CLEANED.replace("</command>", "cat ${input1.element_identifier}</command>"), STEPPING_CHECK)
+        )
+
+    def test_any_matched_element(self):
+        xml = "<tool><configfiles><configfile>safe</configfile><configfile>cat $x</configfile></configfiles></tool>"
+        found = check(path="configfiles/configfile", pattern=r"\$x\b")
+        self.assertEqual(self.hits(xml, found), ["$x"])
+        self.assertEqual(self.hits(xml, check(path="configfiles/configfile", pattern="unsafe")), [])
+
+    def test_no_element_passes(self):
+        self.assertEqual(self.hits(UNSANITIZED, check(path="configfiles/configfile", pattern="x")), [])
+
+    def test_own_text_only(self):
+        # the element's own text (lxml .text), as replace_text reads it; an element without text reads as ""
+        xml = "<tool><command>a<b/>$input</command><help/></tool>"
+        self.assertEqual(self.hits(xml, check()), [])
+        self.assertEqual(self.hits(xml, check(pattern="^a$")), ["a"])
+        self.assertEqual(self.hits(xml, check(path="help", pattern="^$")), [""])
+
+    def test_search_without_flags(self):
+        self.assertEqual(self.hits(UNSANITIZED, check(pattern="IDENTIFIER")), [])
+        self.assertEqual(self.hits(UNSANITIZED, check(pattern="(?i)IDENTIFIER")), ["identifier"])
+        self.assertEqual(self.hits(UNSANITIZED, check(pattern="output1';$")), ["output1';"])
+
+    def test_check_outcomes(self):
+        data = security(check(pattern="nothing"), IDENTIFIER_CHECK, present("command", "echo"), present("help"))
+        root = engine.parse_fragment(UNSANITIZED)
+        self.assertEqual(
+            checker.check_outcomes(data, root),
+            {0: (True, []), 1: (False, ["$input1.element_identifier"]), 2: (True, ["echo"]), 3: (False, [])},
+        )
+
+    def test_present(self):
+        # passes when some element the path matches has the pattern in its text; without a pattern, when the path
+        # matches any element; fails otherwise, also when the path matches nothing
+        validator = present("inputs/param/validator", r"^\^\[A-Za-z0-9_.-\]\+\$$")
+        self.assertEqual(self.outcome(GUARDED, validator), (True, ["^[A-Za-z0-9_.-]+$"]))
+        self.assertEqual(self.outcome(UNGUARDED, validator), (False, []))
+        self.assertEqual(self.outcome(GUARDED.replace("+$", "+"), validator), (False, []))
+        self.assertEqual(self.outcome(GUARDED, present("inputs/param/validator")), (True, ['<validator type="regex">']))
+        self.assertEqual(self.outcome(UNGUARDED, present("inputs/param/validator")), (False, []))
+        two = GUARDED.replace("<validator", '<validator type="length" min="1"/><validator', 1)
+        self.assertEqual(self.outcome(two, validator), (True, ["^[A-Za-z0-9_.-]+$"]))
+
+    def test_present_within(self):
+        # path is relative to each element within selects; passes when every one has a match under it, and when
+        # within selects nothing; when it fails, shows the elements without one
+        each = present("validator", r"^\^\[A-Za-z0-9_.-\]\+\$$", within="inputs/param[@type='text']")
+        self.assertEqual(self.outcome(GUARDED, each), (True, ["^[A-Za-z0-9_.-]+$"]))
+        self.assertEqual(self.outcome(UNGUARDED, each), (False, ['<param name="sample_name" type="text">']))
+        both = GUARDED.replace("</inputs>", '<param name="label" type="text"/></inputs>')
+        self.assertEqual(self.outcome(both, each), (False, ['<param name="label" type="text">']))
+        self.assertEqual(self.outcome(UNSANITIZED, each), (True, []))
+        self.assertEqual(
+            self.outcome(both, present(".", within="inputs/param")),
+            (True, ['<param name="sample_name" type="text">', '<param name="label" type="text">']),
+        )
+
+    def test_negate_false_counts_as_a_match(self):
+        not_negated = GUARDED.replace('<validator type="regex">', '<validator type="regex" negate="false">')
+        validator = present("inputs/param/validator", r"^\^\[A-Za-z0-9_.-\]\+\$$")
+        self.assertEqual(self.outcome(not_negated, validator), (True, ["^[A-Za-z0-9_.-]+$"]))
+        self.assertEqual(
+            self.outcome(not_negated, present("inputs/param/validator")),
+            (True, ['<validator type="regex" negate="false">']),
+        )
+        each = present("validator", r"^\^\[A-Za-z0-9_.-\]\+\$$", within="inputs/param[@type='text']")
+        self.assertEqual(self.outcome(not_negated, each), (True, ["^[A-Za-z0-9_.-]+$"]))
+
+    def test_present_never_matches_a_negated_element(self):
+        # a validator whose negate is true (as Galaxy reads it: trimmed, in any case) inverts its test: not a guard
+        validator = present("inputs/param/validator", r"^\^\[A-Za-z0-9_.-\]\+\$$")
+        each = present("validator", r"^\^\[A-Za-z0-9_.-\]\+\$$", within="inputs/param[@type='text']")
+        for value in ("true", "True", " TRUE ", "yes", "1"):
+            negated = GUARDED.replace('<validator type="regex">', f'<validator type="regex" negate="{value}">')
+            self.assertEqual(self.outcome(negated, validator), (False, []))
+            self.assertEqual(self.outcome(negated, present("inputs/param/validator")), (False, []))
+            self.assertEqual(self.outcome(negated, each), (False, ['<param name="sample_name" type="text">']))
+
+    def test_present_matches_beside_a_negated_element(self):
+        negated = '<validator type="regex" negate="true">^[A-Za-z0-9_.-]+$</validator>'
+        both = GUARDED.replace('<validator type="regex">', negated + '<validator type="regex">')
+        validator = present("inputs/param/validator", r"^\^\[A-Za-z0-9_.-\]\+\$$")
+        self.assertEqual(self.outcome(both, validator), (True, ["^[A-Za-z0-9_.-]+$"]))
+        self.assertEqual(self.outcome(both, present("inputs/param/validator")), (True, ['<validator type="regex">']))
+        each = present("validator", r"^\^\[A-Za-z0-9_.-\]\+\$$", within="inputs/param[@type='text']")
+        self.assertEqual(self.outcome(both, each), (True, ["^[A-Za-z0-9_.-]+$"]))
+
+    def test_negate_other_than_true_counts_as_a_match(self):
+        validator = present("inputs/param/validator", r"^\^\[A-Za-z0-9_.-\]\+\$$")
+        for value in ("no", "", "maybe"):
+            other = GUARDED.replace('<validator type="regex">', f'<validator type="regex" negate="{value}">')
+            self.assertEqual(self.outcome(other, validator), (True, ["^[A-Za-z0-9_.-]+$"]))
+
+    def test_absent_reads_a_negated_element(self):
+        negated = GUARDED.replace('<validator type="regex">', '<validator type="regex" negate="true">')
+        self.assertEqual(self.hits(negated, check(path="inputs/param/validator", pattern=r"\+\$$")), ["+$"])
+        self.assertEqual(
+            self.hits(negated, guard("inputs/param/validator")), ['<validator type="regex" negate="true">']
+        )
+
+    def test_absent_without_pattern(self):
+        # fails when its path selects any element, showing each one's start tag; passes when it selects none
+        sanitize = guard("inputs//param[@name='sample_name']/sanitizer[@sanitize]")
+        self.assertEqual(self.hits(SANITIZED_PARAM, sanitize), [])
+        self.assertEqual(self.hits(UNGUARDED, sanitize), [])
+        # whatever the value: an attribute test is exact, Galaxy's reading of sanitize isn't
+        for value in ("False", "no", "0", "True"):
+            off = SANITIZED_PARAM.replace("<sanitizer ", f'<sanitizer sanitize="{value}" ')
+            self.assertEqual(self.hits(off, sanitize), [f'<sanitizer sanitize="{value}" invalid_char="">'])
+        self.assertEqual(self.hits(SANITIZED_PARAM, guard("inputs/param")), ['<param name="sample_name" type="text">'])
+
+    def test_absent_without_pattern_tool_wide(self):
+        # a path is relative to the tool, so options[@sanitize] reads <tool>'s own <options>, not a select's
+        tool_wide = guard("options[@sanitize]", reason="The tool's parameter sanitizing can be switched off.")
+        select = SANITIZED_PARAM.replace(
+            "</inputs>", '<param name="mode" type="select"><options sanitize="False"/></param></inputs>'
+        )
+        self.assertEqual(self.hits(select, tool_wide), [])
+        off = SANITIZED_PARAM.replace("<tool>", '<tool><options sanitize="false"/>')
+        self.assertEqual(self.hits(off, tool_wide), ['<options sanitize="false">'])
 
 
 def write_collection(root, files):
@@ -310,6 +993,82 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(checker.yaml.safe_load(swapped), checker.yaml.safe_load(text))
         self.assertTrue(any("authored_against 0: keys" in e for e in patch_yaml.layout_problems(swapped)))
 
+    def test_checks_layout(self):
+        reason = "The input's element identifier reaches the shell unsanitized in every output it names. " * 3
+        body = {"reason": reason.strip(), "pattern": IDENTIFIER_CHECK["absent"]["pattern"], "path": "command"}
+        data = security({"absent": body})
+        data = {k: data[k] for k in ("provenance", "checks", *[k for k in data if k not in ("provenance", "checks")])}
+        text = patch_yaml.dump(data)
+        self.assertEqual(checker.yaml.safe_load(text), data)
+        self.assertEqual(patch_yaml.layout_problems(text), [])
+        block = (
+            "checks:\n- absent:\n    path: command\n"
+            "    pattern: \\$[!*]?[{(\\[]?[ \\t]*input1\\.element_identifier\\b\n"
+            f"    reason: {reason.strip()}\nprovenance:\n"
+        )
+        self.assertIn("    occurrences: 1\n" + block, text)  # between ops and provenance, the body in order
+        swapped = text.replace("    path: command\n    pattern:", "    pattern:", 1).replace(
+            "    reason:", "    path: command\n    reason:", 1
+        )
+        self.assertEqual(checker.yaml.safe_load(swapped), data)
+        self.assertEqual(
+            patch_yaml.layout_problems(swapped), ["check 0: keys must be in the order ['path', 'pattern', 'reason']"]
+        )
+        moved = text.replace(block, "provenance:\n").replace("ops:\n", block.replace("provenance:\n", "ops:\n"))
+        self.assertEqual(checker.yaml.safe_load(moved), data)
+        self.assertTrue(any(e.startswith("top-level keys must be") for e in patch_yaml.layout_problems(moved)))
+        multi = security(check(reason="One sentence\nover two lines."))
+        self.assertIn("    reason: |-\n      One sentence\n      over two lines.\n", patch_yaml.dump(multi))
+
+    def test_open_upstream_layout(self):
+        data = security(
+            check(), upstream=[upstream()], provenance={"open_upstream": [0], "authored_against": [authored()]}
+        )
+        text = patch_yaml.dump(data)
+        self.assertEqual(patch_yaml.layout_problems(text), [])
+        self.assertTrue(text.endswith("    path: tools/t/t.xml\n  open_upstream:\n  - 0\n"), text)
+        block = f"  authored_against:\n  - repo: example/tools\n    commit: {SHA}\n    path: tools/t/t.xml\n"
+        swapped = text.replace(block, "").replace("  - 0\n", "  - 0\n" + block)
+        self.assertEqual(checker.yaml.safe_load(swapped), data)
+        self.assertEqual(
+            patch_yaml.layout_problems(swapped),
+            ["provenance: keys must be in the order ['authored_against', 'open_upstream']"],
+        )
+
+    def test_absent_check_without_pattern_layout(self):
+        reason = "The tool's parameter sanitizing can be switched off."
+        data = security({"absent": {"reason": reason, "path": "options[@sanitize]"}})
+        text = patch_yaml.dump(data)
+        self.assertEqual(checker.yaml.safe_load(text), data)
+        self.assertEqual(patch_yaml.layout_problems(text), [])
+        self.assertIn(f"checks:\n- absent:\n    path: options[@sanitize]\n    reason: {reason}\n", text)
+        swapped = text.replace(
+            f"    path: options[@sanitize]\n    reason: {reason}\n",
+            f"    reason: {reason}\n    path: options[@sanitize]\n",
+        )
+        self.assertEqual(checker.yaml.safe_load(swapped), data)
+        self.assertEqual(patch_yaml.layout_problems(swapped), ["check 0: keys must be in the order ['path', 'reason']"])
+
+    def test_present_check_layout(self):
+        body = {"reason": "The sample name has no validator.", "path": "validator", "within": ".//param[@type='text']"}
+        data = security({"present": body})
+        text = patch_yaml.dump(data)
+        self.assertEqual(checker.yaml.safe_load(text), data)
+        self.assertEqual(patch_yaml.layout_problems(text), [])
+        self.assertIn(
+            "checks:\n- present:\n    within: .//param[@type='text']\n    path: validator\n"
+            "    reason: The sample name has no validator.\n",
+            text,
+        )
+        swapped = text.replace(
+            "    within: .//param[@type='text']\n    path: validator\n",
+            "    path: validator\n    within: .//param[@type='text']\n",
+        )
+        self.assertEqual(checker.yaml.safe_load(swapped), data)
+        self.assertEqual(
+            patch_yaml.layout_problems(swapped), ["check 0: keys must be in the order ['within', 'path', 'reason']"]
+        )
+
 
 TOOL = """<tool id="t" name="t" version="1.0">
     <command>ln -s {input} x.txt &amp;&amp; wc -l x.txt</command>
@@ -317,6 +1076,27 @@ TOOL = """<tool id="t" name="t" version="1.0">
     <outputs><data name="out" format="txt" from_work_dir="x.txt"/></outputs>
 </tool>
 """
+
+
+# A made-up tool whose text parameter reaches the command; the fix adds a validator.
+V_PARAM = '<param name="sample_name" type="text"/>'
+V_GUARDED = '<param name="sample_name" type="text"><validator type="regex">^[A-Za-z0-9_.-]+$</validator></param>'
+V_TOOL = f"""<tool id="v" name="v" version="1.0">
+    <command>echo '$sample_name' > out.txt</command>
+    <inputs>{V_PARAM}</inputs>
+    <outputs><data name="out" format="txt" from_work_dir="out.txt"/></outputs>
+</tool>
+"""
+V_OP = {"replace_element": {"path": "inputs/param", "old": V_PARAM, "new": V_GUARDED, "occurrences": 1}}
+# The same parameter with a sanitizer, and with one switched off; an op adding the sanitizer, and one switching it on.
+S_GUARDED = '<param name="sample_name" type="text"><sanitizer invalid_char=""/></param>'
+S_OFF = S_GUARDED.replace("<sanitizer ", '<sanitizer sanitize="False" ')
+S_OP = {"replace_element": {"path": "inputs/param", "old": V_PARAM, "new": S_GUARDED, "occurrences": 1}}
+S_ON_OP = {"replace_element": {"path": "inputs/param", "old": S_OFF, "new": S_GUARDED, "occurrences": 1}}
+S_PATH = "inputs//param[@name='sample_name']/sanitizer"
+S_FIRST = f"{S_PATH}[1]"  # a present check reads the first sanitizer, the one Galaxy reads
+# whole value, end-anchored: the fix's validator, verbatim
+V_PATTERN = r"^\^\[A-Za-z0-9_.-\]\+\$$"
 
 
 class DeepLintTest(unittest.TestCase):
@@ -327,17 +1107,25 @@ class DeepLintTest(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.repo = os.path.join(cls.tmp.name, "tools")
         os.makedirs(os.path.join(cls.repo, "tools", "t"))
+        os.makedirs(os.path.join(cls.repo, "tools", "v"))
         git = ["git", "-C", cls.repo, "-c", "user.name=test", "-c", "user.email=test@example.org"]
         subprocess.run([*git, "init", "-q"], check=True)
         cls.commits = {}
-        for name, command in (
-            ("pre", "ln -s $input"),  # before the fix (and before quoting)
-            ("post", "cp $input"),  # the compat fix applied
-            ("other", "cat $input >"),  # upstream fixed it another way
-            ("quoted", "ln -s '$input'"),  # only the security fix applied
+        for name, path, text in (
+            ("pre", "t", TOOL.replace("ln -s {input}", "ln -s $input")),  # before the fix (and before quoting)
+            ("post", "t", TOOL.replace("ln -s {input}", "cp $input")),  # the compat fix applied
+            ("other", "t", TOOL.replace("ln -s {input}", "cat $input >")),  # upstream fixed it another way
+            ("quoted", "t", TOOL.replace("ln -s {input}", "ln -s '$input'")),  # only the security fix applied
+            # a text parameter without a validator, with the one the fix adds, and with one that lets anything through
+            ("unguarded", "v", V_TOOL),
+            ("guarded", "v", V_TOOL.replace(V_PARAM, V_GUARDED)),
+            ("lax", "v", V_TOOL.replace(V_PARAM, V_GUARDED.replace("[A-Za-z0-9_.-]+", "[\\s\\S]*"))),
+            # with a sanitizer, and with it switched off
+            ("sanitized", "v", V_TOOL.replace(V_PARAM, S_GUARDED)),
+            ("sanitizer_off", "v", V_TOOL.replace(V_PARAM, S_OFF)),
         ):
-            with open(os.path.join(cls.repo, "tools", "t", "t.xml"), "w") as f:
-                f.write(TOOL.replace("ln -s {input}", command))
+            with open(os.path.join(cls.repo, "tools", path, f"{path}.xml"), "w") as f:
+                f.write(text)
             subprocess.run([*git, "add", "-A"], check=True)
             subprocess.run([*git, "commit", "-q", "-m", name], check=True)
             out = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True)
@@ -423,6 +1211,299 @@ class DeepLintTest(unittest.TestCase):
         data["upstream"] = [upstream(merge_commit=self.commits["post"])]
         errs, _ = self.deep(data)
         self.assertIn("mismatch, expected already_applied", errs[0])
+
+    # ---- checks ----
+
+    def checked(self, *checks, at="pre", ups=()):
+        """A security file authored against the content at, with the given checks and upstream entries."""
+        return security(
+            *checks, upstream=list(ups), provenance={"authored_against": [authored(commit=self.commits[at])]}
+        )
+
+    def test_checks_pass(self):
+        # unquoted $input at "pre", quoted in the patched tool and at the upstream merge "quoted"
+        fixed = upstream(merge_commit=self.commits["quoted"])
+        errs, record = self.deep(self.checked(check(), ups=[fixed]))
+        self.assertEqual(errs, [])
+        self.assertEqual([r["found"] for r in record], ["applied", "already_applied"])
+
+    def test_check_must_match_the_authored_content(self):
+        errs, _ = self.deep(self.checked(check(), check(pattern="nothing here")))
+        self.assertEqual(
+            errs,
+            [
+                f"example/tools {self.commits['pre'][:11]} (tools/t/t.xml): check 1 doesn't match the"
+                " content the file was written for"
+            ],
+        )
+
+    def test_check_must_not_match_the_patched_tool(self):
+        errs, _ = self.deep(self.checked(check(pattern=r"\$input\b")))
+        self.assertEqual(
+            errs,
+            [f"example/tools {self.commits['pre'][:11]} (tools/t/t.xml): check 0 matches the patched tool: '$input'"],
+        )
+
+    def test_check_must_not_match_the_merge(self):
+        # whatever the merge_state: a merge that leaves the hole fails its checks ("other" and "post" read applied)
+        for at in ("other", "post"):
+            fixed = upstream(merge_commit=self.commits[at], merge_state="applied")
+            errs, _ = self.deep(self.checked(check(), ups=[fixed]))
+            where = f"example/tools#7 merge {self.commits[at][:11]} (tools/t/t.xml)"
+            self.assertEqual(errs, [f"{where}: check 0 matches the merged content: '$input'"])
+        # a merge that closed the hole some other way passes them (here the hole is linking the unquoted input)
+        fixed = upstream(merge_commit=self.commits["other"], merge_state="applied")
+        errs, _ = self.deep(self.checked(check(pattern=r"ln -s \$input\b"), ups=[fixed]))
+        self.assertEqual(errs, [])
+
+    def guarded(self, *checks, at="unguarded", ups=()):
+        """A security file adding the validator, authored against the made-up tool's content at."""
+        authored_v = authored(commit=self.commits[at], path="tools/v/v.xml")
+        return security(*checks, ops=[V_OP], upstream=list(ups), provenance={"authored_against": [authored_v]})
+
+    def v_where(self, at):
+        return f"example/tools {self.commits[at][:11]} (tools/v/v.xml)"
+
+    def test_present_checks_pass(self):
+        fixed = upstream(merge_commit=self.commits["guarded"])
+        checks = (
+            present("inputs/param[@name='sample_name']/validator", V_PATTERN),
+            present("inputs/param[@name='sample_name']/validator"),
+            present("validator", V_PATTERN, within="inputs/param[@type='text']"),
+        )
+        errs, record = self.deep(self.guarded(*checks, ups=[fixed]))
+        self.assertEqual(errs, [])
+        self.assertEqual([r["found"] for r in record], ["applied", "already_applied"])
+
+    def test_present_check_must_fail_on_the_authored_content(self):
+        errs, _ = self.deep(self.guarded(present("inputs/param/validator", V_PATTERN), at="guarded"))
+        self.assertIn(
+            f"{self.v_where('guarded')}: check 0 already finds its guard in the content the file was written for:"
+            " '^[A-Za-z0-9_.-]+$'",
+            errs,
+        )
+
+    def test_present_check_must_pass_on_the_patched_tool(self):
+        errs, _ = self.deep(self.guarded(present("inputs/param/sanitizer[1]")))
+        self.assertEqual(errs, [f"{self.v_where('unguarded')}: check 0 doesn't find its guard in the patched tool"])
+        errs, _ = self.deep(self.guarded(present("sanitizer[1]", within="inputs/param")))
+        self.assertEqual(
+            errs,
+            [
+                f"{self.v_where('unguarded')}: check 0 doesn't find its guard in the patched tool"
+                ' under <param name="sample_name" type="text">'
+            ],
+        )
+
+    def test_present_check_must_pass_at_the_merge(self):
+        # An upstream validator that lets anything through fails a whole-value, end-anchored pattern, whatever the
+        # merge_state; a loose pattern would let it pass.
+        lax = upstream(merge_commit=self.commits["lax"], merge_state="mismatch")
+        errs, _ = self.deep(self.guarded(present("inputs/param/validator", V_PATTERN), ups=[lax]))
+        where = f"example/tools#7 merge {self.commits['lax'][:11]} (tools/v/v.xml)"
+        self.assertEqual(errs, [f"{where}: check 0 doesn't find its guard in the merged content"])
+        errs, _ = self.deep(self.guarded(present("inputs/param/validator", r"^\^\[[^\]]*\][+*]\$$"), ups=[lax]))
+        self.assertEqual(errs, [])
+
+    # ---- absent checks without a pattern ----
+
+    def sanitized(self, *checks, ops=(S_OP,), at="unguarded", ups=()):
+        """A security file adding (or switching on) the sanitizer, authored against the made-up tool's content at."""
+        authored_v = authored(commit=self.commits[at], path="tools/v/v.xml")
+        return security(*checks, ops=list(ops), upstream=list(ups), provenance={"authored_against": [authored_v]})
+
+    def test_absent_without_pattern_may_pass_on_the_authored_content(self):
+        # it guards the sanitizer the op adds, which the authored content lacks; the present check finds the hole
+        fixed = upstream(merge_commit=self.commits["sanitized"])
+        errs, _ = self.deep(self.sanitized(present(S_FIRST), guard(f"{S_PATH}[@sanitize]"), ups=[fixed]))
+        self.assertEqual(errs, [])
+
+    def test_absent_without_pattern_as_the_hole_check(self):
+        # the authored content switches the sanitizer off and the op switches it on: the check fails there, and passes
+        # on the patched tool
+        errs, _ = self.deep(self.sanitized(guard(f"{S_PATH}[@sanitize]"), ops=[S_ON_OP], at="sanitizer_off"))
+        self.assertEqual(errs, [])
+
+    def test_some_check_must_fail_on_the_authored_content(self):
+        errs, _ = self.deep(self.sanitized(guard(f"{S_PATH}[@sanitize]")))
+        self.assertEqual(
+            errs,
+            [
+                f"{self.v_where('unguarded')}: no check fails on the content the file was written for: absent checks"
+                " without a pattern may pass there, so the file needs a check that finds the hole"
+            ],
+        )
+        # a check that proves the hole and passes there is reported on its own (the op reads already_applied there)
+        errs, _ = self.deep(self.sanitized(guard(f"{S_PATH}[@sanitize]"), present(S_FIRST), at="sanitized"))
+        where = self.v_where("sanitized")
+        self.assertEqual(
+            errs,
+            [
+                f"{where}: already_applied, expected applied",
+                f"{where}: check 1 already finds its guard in the content the file was written for:"
+                " '<sanitizer invalid_char=\"\">'",
+            ],
+        )
+
+    def unproved(self, i, why):
+        return (
+            f"{self.v_where('unguarded')}: check {i} passes on the content the file was written for and can't be proved"
+            f" to fail: {why}"
+        )
+
+    def test_guard_must_be_proved_able_to_fail(self):
+        # a misspelt parameter name, or attribute in its predicate: the guard selects nothing anywhere, and no switch
+        # set on what the rest of its path selects can make it fail
+        for typo in ("inputs//param[@name='sample_nmae']/sanitizer", "inputs//param[@nmae='sample_name']/sanitizer"):
+            errs, _ = self.deep(self.sanitized(present(S_FIRST), guard(f"{typo}[@sanitize]")))
+            why = f"{typo} selects no element in the patched tool, and isn't a single step under the tool"
+            self.assertEqual(errs, [self.unproved(1, why)])
+        # a path that doesn't end in an attribute test
+        errs, _ = self.deep(self.sanitized(present(S_FIRST), guard(f"{S_PATH}/valid")))
+        why = "its path doesn't end in an attribute test, such as [@sanitize] or [@sanitize='False']"
+        self.assertEqual(errs, [self.unproved(1, why)])
+        # the switch set to the value it tests for
+        errs, _ = self.deep(self.sanitized(present(S_FIRST), guard(f"{S_PATH}[@sanitize='false']")))
+        self.assertEqual(errs, [])
+
+    def test_tool_wide_guard(self):
+        # the patched tool has no <options>: adding <options sanitize="False"/> under the tool makes the check fail
+        tool_wide = guard("options[@sanitize]", reason="The tool's parameter sanitizing can be switched off.")
+        errs, _ = self.deep(self.sanitized(present(S_FIRST), guard(f"{S_PATH}[@sanitize]"), tool_wide))
+        self.assertEqual(errs, [])
+        errs, _ = self.deep(self.sanitized(present(S_FIRST), guard("./options[@sanitize='0']")))
+        self.assertEqual(errs, [])
+        # an added <options> can't meet the step's other predicate, and a deeper step can't be added at all
+        errs, _ = self.deep(self.sanitized(present(S_FIRST), guard("options[@mode='x'][@sanitize]")))
+        why = 'it still passes with <options sanitize="False"/> added under the tool'
+        self.assertEqual(errs, [self.unproved(1, why)])
+        errs, _ = self.deep(self.sanitized(present(S_FIRST), guard("inputs/options[@sanitize]")))
+        why = "inputs/options selects no element in the patched tool, and isn't a single step under the tool"
+        self.assertEqual(errs, [self.unproved(1, why)])
+
+    def test_absent_without_pattern_must_pass_on_the_patched_tool(self):
+        off_op = {"replace_element": {**S_OP["replace_element"], "new": S_OFF}}
+        errs, _ = self.deep(self.sanitized(present(S_FIRST), guard(f"{S_PATH}[@sanitize]"), ops=[off_op]))
+        self.assertEqual(
+            errs,
+            [
+                f"{self.v_where('unguarded')}: check 1 selects an element in the patched tool:"
+                ' <sanitizer sanitize="False" invalid_char="">'
+            ],
+        )
+
+    def test_absent_without_pattern_must_pass_at_the_merge(self):
+        off = upstream(merge_commit=self.commits["sanitizer_off"], merge_state="mismatch")
+        checks = (present(S_FIRST), guard(f"{S_PATH}[@sanitize]"))
+        errs, _ = self.deep(self.sanitized(*checks, ups=[off]))
+        where = f"example/tools#7 merge {self.commits['sanitizer_off'][:11]} (tools/v/v.xml)"
+        shown = '<sanitizer sanitize="False" invalid_char="">'
+        self.assertEqual(errs, [f"{where}: check 1 selects an element in the merged content: {shown}"])
+        errs, _ = self.deep(self.opened(self.sanitized(*checks, ups=[off]), 1))
+        self.assertEqual(errs, [])
+        fixed = upstream(merge_commit=self.commits["sanitized"])
+        errs, _ = self.deep(self.opened(self.sanitized(*checks, ups=[fixed]), 1))
+        where = f"example/tools#7 merge {self.commits['sanitized'][:11]} (tools/v/v.xml)"
+        self.assertEqual(
+            errs,
+            [
+                f"{where}: check 1 isn't open upstream any more (it selects no element in the merged content): drop it"
+                " from open_upstream"
+            ],
+        )
+
+    # ---- provenance.open_upstream ----
+
+    def opened(self, data, *listed):
+        data["provenance"]["open_upstream"] = list(listed)
+        return data
+
+    def test_open_upstream_check_fails_at_the_merge(self):
+        # "other" reads $input unquoted: the merge leaves check 0's hole open, and closes check 1's ("ln -s")
+        other = upstream(merge_commit=self.commits["other"], merge_state="applied")
+        checks = (check(), check(pattern=r"ln -s \$input\b"))
+        where = f"example/tools#7 merge {self.commits['other'][:11]} (tools/t/t.xml)"
+        errs, _ = self.deep(self.checked(*checks, ups=[other]))
+        self.assertEqual(errs, [f"{where}: check 0 matches the merged content: '$input'"])
+        errs, _ = self.deep(self.opened(self.checked(*checks, ups=[other]), 0))
+        self.assertEqual(errs, [])
+        errs, _ = self.deep(self.opened(self.checked(*checks, ups=[other]), 0, 1))
+        self.assertEqual(
+            errs,
+            [
+                f"{where}: check 1 isn't open upstream any more (it doesn't match the merged content): drop it from"
+                " open_upstream"
+            ],
+        )
+
+    def test_open_upstream_check_still_proved_on_authored_and_patched(self):
+        other = upstream(merge_commit=self.commits["other"], merge_state="applied")
+        errs, _ = self.deep(self.opened(self.checked(check(pattern=r"\$input\b"), ups=[other]), 0))
+        self.assertEqual(
+            errs,
+            [f"example/tools {self.commits['pre'][:11]} (tools/t/t.xml): check 0 matches the patched tool: '$input'"],
+        )
+        errs, _ = self.deep(self.opened(self.checked(check(pattern="nothing here"), ups=[other]), 0))
+        self.assertIn("check 0 doesn't match the content the file was written for", errs[0])
+
+    def test_open_upstream_present_check(self):
+        # the lax upstream validator leaves the hole open; the guarded merge closes it
+        check_v = present("inputs/param/validator", V_PATTERN)
+        lax = upstream(merge_commit=self.commits["lax"], merge_state="mismatch")
+        errs, _ = self.deep(self.opened(self.guarded(check_v, ups=[lax]), 0))
+        self.assertEqual(errs, [])
+        fixed = upstream(merge_commit=self.commits["guarded"])
+        errs, _ = self.deep(self.opened(self.guarded(check_v, ups=[fixed]), 0))
+        where = f"example/tools#7 merge {self.commits['guarded'][:11]} (tools/v/v.xml)"
+        self.assertEqual(
+            errs,
+            [
+                f"{where}: check 0 isn't open upstream any more (it finds its guard in the merged content): drop it"
+                " from open_upstream"
+            ],
+        )
+
+    def test_present_check_without_compat_ops(self):
+        # a mixed file whose compat op adds the guard: the check passes only because the compat op ran
+        security_op = {
+            "kind": "security",
+            "replace_text": {"path": "command", "old": "'$sample_name'", "new": "'${sample_name}'", "occurrences": 1},
+        }
+        data = patch(
+            kind="mixed",
+            ops=[security_op, {"kind": "compat", **V_OP}],
+            checks=[present("inputs/param/validator", V_PATTERN)],
+            provenance={"authored_against": [authored(commit=self.commits["unguarded"], path="tools/v/v.xml")]},
+        )
+        errs, _ = self.deep(data)
+        self.assertEqual(
+            errs,
+            [f"{self.v_where('unguarded')}: check 0 doesn't find its guard in the patched tool without its compat ops"],
+        )
+
+    def test_checks_in_mixed_file(self):
+        both = [authored(commit=self.commits["pre"], kind=k) for k in ("security", "compat")]
+        data = mixed(both)
+        data["checks"] = [check()]
+        errs, _ = self.deep(data)
+        self.assertEqual(errs, [])
+        # "ln -s" is gone only once the compat unit runs after the security one, and a Galaxy below the compat ops'
+        # needed_from loads the tool without it: a check passing only because a compat op ran is refused.
+        data["checks"] = [check(), check(pattern="ln -s")]
+        errs, _ = self.deep(data)
+        where = f"example/tools {self.commits['pre'][:11]} (tools/t/t.xml) [security]"
+        self.assertEqual(errs, [f"{where}: check 1 matches the patched tool without its compat ops: 'ln -s'"])
+        data["checks"] = [check()]
+        # Contents and merges of the compat unit aren't checked: at "quoted" and "post" the check doesn't match / does.
+        data["provenance"]["authored_against"].append(authored(commit=self.commits["quoted"], kind="compat"))
+        data["upstream"] = [upstream(kind="compat", merge_commit=self.commits["post"])]
+        errs, _ = self.deep(data)
+        self.assertEqual(errs, [])
+        # An entry without kind is the whole file's, so it is checked.
+        data["upstream"] = [upstream(merge_commit=self.commits["post"], merge_state="mismatch")]
+        errs, _ = self.deep(data)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("check 0 matches the merged content: '$input'", errs[0])
 
     def test_report(self):
         text = patch_yaml.dump(self.file(upstream(merge_commit=self.commits["post"])))

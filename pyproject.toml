@@ -17,6 +17,9 @@ Repository = "https://github.com/galaxyproject/tool-patches"
 line-length = 120
 target-version = "py310"
 src = ["tools"]
+# Galaxy's tool patch package, copied verbatim (tools/_vendor/VENDORED.md): Galaxy lints it, not this repository.
+extend-exclude = ["tools/_vendor"]
+force-exclude = true
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
@@ -38,3 +41,10 @@ ignore_missing_imports = true
 mypy_path = "tools"
 explicit_package_bases = true
 files = ["tools", "tests"]
+# Galaxy's tool patch package, copied verbatim (tools/_vendor/VENDORED.md): not checked as one of our files, but read for
+# its types through tools/galaxy_patches.py, with its own errors left to Galaxy (the override below).
+exclude = ["^tools/_vendor/"]
+
+[[tool.mypy.overrides]]
+module = ["_vendor", "_vendor.*"]
+ignore_errors = true

@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from xml.etree.ElementPath import xpath_tokenizer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -86,6 +87,87 @@ def unit_root(data, root, kind, galaxy_series=None):
             _, _, patched = engine.apply(root, ops, data.get("needed_from"), galaxy_series)
             root = root if patched is None else patched
     return root
+
+
+def loaded_root(data, root, galaxy_series=None, skip=()):
+    """The tool Galaxy loads from root with every unit of the file applied where it applies: a mixed file's units in
+    spec.UNIT_ORDER, each on the result of the ones before; another file's ops as one unit. A mixed file's units of the
+    kinds in skip are left out. root itself when nothing applies."""
+    kinds = [k for k in spec.UNIT_ORDER if k not in skip] if data.get("kind") == spec.MIXED else [None]
+    for kind in kinds:
+        ops = data["ops"] if kind is None else unit_ops(data, kind)
+        if ops:
+            _, _, patched = engine.apply(root, ops, data.get("needed_from"), galaxy_series)
+            root = root if patched is None else patched
+    return root
+
+
+def checks_allowed(data):
+    """True for the files that may carry checks: a security file with ops, or a mixed file with security ops."""
+    if not isinstance(data.get("ops"), list) or not data["ops"]:
+        return False
+    if data.get("kind") == spec.SECURITY:
+        return True
+    return data.get("kind") == spec.MIXED and bool(unit_ops(data, spec.SECURITY))
+
+
+def checked_contents(data):
+    """The provenance.authored_against entries a file's checks are evaluated on (spec.CHECKED_KINDS)."""
+    prov = data.get("provenance")
+    authored = prov.get("authored_against") if isinstance(prov, dict) else None
+    if not isinstance(authored, list):
+        return []
+    return [a for a in authored if isinstance(a, dict) and a.get("kind") in spec.CHECKED_KINDS]
+
+
+def check_outcomes(data, root):
+    """{index: (passes, what to show)} of each of the file's checks on root (engine.check_outcome)."""
+    return {i: engine.check_outcome(root, check) for i, check in enumerate(data.get("checks") or [])}
+
+
+def is_guard(check):
+    """Whether check is an absent check without a pattern. Deep lint lets such a check pass on a content the file was
+    written for, where every other check must fail: it can guard a guard the fix relies on (an element the ops add,
+    such as a sanitizer, that a variant could switch off with an attribute). It must then be proved able to fail
+    (guard_proof)."""
+    kind, body = engine.unpack_check(check)
+    return kind == spec.ABSENT and "pattern" not in body
+
+
+# The attribute test a guard's path ends in, [@a] or [@a='v'] (either quote), and a single step under the tool root.
+_SWITCH = re.compile(r"\[\s*@([A-Za-z_][\w.-]*)\s*(?:=\s*(?:'([^']*)'|\"([^\"]*)\")\s*)?\]$")
+_ROOT_STEP = re.compile(r"(?:\./)?([A-Za-z_][\w.-]*)(?:\[[^/]*\])?")
+
+
+def guard_proof(check, patched):
+    """None when a guard check (is_guard) is proved able to fail on patched (a patched tool, expanded), else why it
+    isn't. Its path must end in an attribute test, [@a] or [@a='v']; without that one test the path, P, selects the
+    elements to switch. Where P selects elements in patched, setting a on all of them (to False for [@a], to v for
+    [@a='v']) must make the check fail; where P selects none and is a single step under the tool, such as options,
+    adding <step a="False"/> (or v) under the tool must. Anything else isn't proved: such a check must fail on the
+    contents the file was written for, like any other."""
+    path = engine.unpack_check(check)[1]["path"]
+    m = _SWITCH.search(path)
+    base = path[: m.start()] if m else ""
+    if not m or not base or base.endswith("/"):
+        return "its path doesn't end in an attribute test, such as [@sanitize] or [@sanitize='False']"
+    attr = m.group(1)
+    value = next((v for v in m.group(2, 3) if v is not None), "False")
+    work = copy.deepcopy(patched)
+    sites = engine.find(work, base)
+    step = _ROOT_STEP.fullmatch(base)
+    if sites:
+        for site in sites:
+            site.set(attr, value)
+        mutation = f'{attr}="{value}" set on what {base} selects'
+    elif step:
+        etree.SubElement(work, step.group(1), {attr: value})
+        mutation = f'<{step.group(1)} {attr}="{value}"/> added under the tool'
+    else:
+        return f"{base} selects no element in the patched tool, and isn't a single step under the tool"
+    if engine.check_outcome(work, check)[0]:
+        return f"it still passes with {mutation}"
+    return None
 
 
 def evaluate_file(data, root, tool_path=None, galaxy_series=None, with_model=True, kind=None):
@@ -265,6 +347,53 @@ def _lint_path(where, path):
     return []
 
 
+def open_upstream(data):
+    """The check indexes provenance.open_upstream lists, as a set; empty when it lists none, or isn't a list of
+    integers (lint reports that)."""
+    prov = data.get("provenance")
+    listed = prov.get("open_upstream") if isinstance(prov, dict) else None
+    if not isinstance(listed, list) or not all(_is_int(i) for i in listed):
+        return set()
+    return set(listed)
+
+
+def security_upstream(data):
+    """The upstream entries a file's checks are evaluated at (spec.CHECKED_KINDS)."""
+    ups = data.get("upstream")
+    return (
+        [u for u in ups if isinstance(u, dict) and u.get("kind") in spec.CHECKED_KINDS] if isinstance(ups, list) else []
+    )
+
+
+def _lint_open_upstream(data):
+    """provenance.open_upstream (docs/format.md#provenance): a non-empty list of distinct check indexes in ascending
+    order, each naming one of the file's checks, in a file with a security upstream entry."""
+    prov = data["provenance"]
+    if not isinstance(prov, dict) or "open_upstream" not in prov:
+        return []
+    listed = prov["open_upstream"]
+    if not isinstance(listed, list) or not listed or not all(_is_int(i) for i in listed):
+        return ["provenance.open_upstream must be a non-empty list of check indexes"]
+    errs = []
+    if listed != sorted(set(listed)):
+        errs.append("provenance.open_upstream: indexes must be distinct and in ascending order")
+    checks = data.get("checks")
+    if not isinstance(checks, list) or not checks:
+        errs.append("provenance.open_upstream is only for a file with checks")
+    else:
+        errs += [
+            f"provenance.open_upstream: no check {i} (the file has {len(checks)})"
+            for i in listed
+            if not 0 <= i < len(checks)
+        ]
+    if not security_upstream(data):
+        errs.append(
+            "provenance.open_upstream needs an upstream entry without kind or with kind: security (the merge that"
+            " leaves the hole open)"
+        )
+    return errs
+
+
 def _lint_provenance(prov, data):
     """The provenance mapping (docs/format.md#provenance)."""
     if not isinstance(prov, dict):
@@ -315,6 +444,192 @@ def _lint_provenance(prov, data):
     return errs
 
 
+def _tokens(target):
+    """ElementPath's tokens of a selector, without white space; raises SyntaxError (or KeyError, ValueError) on one it
+    can't tokenize, such as a prefix without a namespace map."""
+    return [t for t in xpath_tokenizer(target) if t != ("", "")]
+
+
+def selector_tags(target):
+    """The tag names a selector's steps name, in order, predicates included ([valid]): ElementPath's tokens, without
+    attribute names, compared values, positions ([1], last()-1) and function names. lxml's ElementPath checks no
+    name once "{" is refused: a name lxml refuses as an element's (inputs/9x) matches nothing."""
+    tokens = _tokens(target)
+    names, depth = [], 0
+    for i, (op, tag) in enumerate(tokens):
+        depth += {"[": 1, "]": -1}.get(op, 0)
+        if not tag:
+            continue
+        before = tokens[i - 1][0] if i else ""
+        after = tokens[i + 1][0] if i + 1 < len(tokens) else ""
+        if before in ("@", "=", "!=") or after == "()" or (depth and re.fullmatch(r"-?\d+", tag)):
+            continue
+        names.append(tag)
+    return names
+
+
+def selector_attributes(target):
+    """The attribute names a selector's predicates test ([@name], [@name='v']), in order. lxml's ElementPath checks
+    none once "{" is refused: one lxml refuses to set ([@9x]) matches nothing."""
+    tokens = _tokens(target)
+    return [tag for i, (_, tag) in enumerate(tokens) if tag and i and tokens[i - 1][0] == "@"]
+
+
+def unindexed_sanitizer(target):
+    """Whether a selector has a step whose tag is sanitizer without [1] as that step's first predicate. Galaxy reads
+    only a parameter's first <sanitizer> child (input_elem.find("sanitizer")), so a present check must select that
+    one; sanitizer[1][@a='v'] is the first sanitizer, when it has a='v'. Names inside predicates ([sanitizer]) aren't
+    steps. A selector that doesn't tokenize has none (selector lint refuses it)."""
+    try:
+        tokens = _tokens(target)
+    except (SyntaxError, KeyError, ValueError):
+        return False
+    depth = 0
+    for i, (op, tag) in enumerate(tokens):
+        if depth == 0 and tag == "sanitizer" and (i == 0 or tokens[i - 1][0] != "@"):
+            if [t for t in tokens[i + 1 : i + 4]] != [("[", ""), ("", "1"), ("]", "")]:
+                return True
+        depth += {"[": 1, "]": -1}.get(op, 0)
+    return False
+
+
+def _outside_quotes(target):
+    """The characters of a selector outside its quoted predicate values ('...' or "...")."""
+    quote = None
+    for c in target:
+        if quote:
+            quote = None if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        else:
+            yield c
+
+
+def _brace_outside_quotes(target):
+    """Whether a selector has a "{" outside a quoted predicate value: a namespaced name ({urn:x}param). Tool XML has no
+    namespaced elements or attributes, and a quote inside the braces ({urn:'x}param x) would hide what follows from
+    the whitespace scan, so lint refuses them."""
+    return "{" in _outside_quotes(target)
+
+
+def _whitespace_outside_quotes(target):
+    """Whether a selector has white space outside a quoted predicate value ('...' or "..."): lxml raises "Empty tag
+    name" on 'inputs/param x' only when it evaluates it, and accepts [@name = "x"], which selectors don't write so
+    that they keep one form."""
+    return any(c.isspace() for c in _outside_quotes(target))
+
+
+def _bad_tag(name):
+    try:
+        etree.Element(name)
+    except ValueError:
+        return True
+    return False
+
+
+def _bad_attribute(name):
+    try:
+        etree.Element("x").set(name, "")
+    except ValueError:
+        return True
+    return False
+
+
+def _lint_selector(where, target):
+    """A selector string (an op's path or parent, an add_element position's child path, a check's path or within): not
+    a tool identity attribute, without white space or "{" outside a quoted value, parsable by lxml's ElementPath,
+    without "!=" (which lxml's ElementPath doesn't support: it matches nothing), and every tag name and every attribute
+    name a predicate tests in it one lxml accepts; . or an empty string is the tool root. The names are checked one by
+    one, since lxml's ElementPath checks none of them (one it refuses just matches nothing)."""
+    errs = []
+    if _whitespace_outside_quotes(target):
+        errs.append(f"{where}: whitespace outside a quoted value in selector {target!r}")
+    if _brace_outside_quotes(target):
+        errs.append(f"{where}: namespaced name outside a quoted value in selector {target!r}")
+    if errs:  # (before the probe, whose "Empty tag name" or "Invalid tag name" would say less)
+        return errs
+    attrs = "|".join(spec.FORBIDDEN_ROOT_ATTRS)
+    if re.search(rf"(^|/)\.?/?@({attrs})\b", target):
+        errs.append(f"{where}: the selector targets a tool identity attribute")
+    try:
+        if target not in (".", ""):
+            etree.fromstring("<tool><x/></tool>").findall(target)
+        tokens = _tokens(target)
+    except (SyntaxError, KeyError, ValueError) as e:
+        return [*errs, f"{where}: invalid selector {target!r}: {e}"]
+    if any(op == "!=" for op, _ in tokens):
+        errs.append(f"{where}: '!=' is not supported by lxml's ElementPath (it matches nothing): {target}")
+    errs += [
+        f"{where}: invalid tag name {name!r} in selector {target!r}" for name in selector_tags(target) if _bad_tag(name)
+    ]
+    errs += [
+        f"{where}: invalid attribute name {name!r} in selector {target!r}"
+        for name in selector_attributes(target)
+        if _bad_attribute(name)
+    ]
+    return errs
+
+
+def _lint_checks(data):
+    """The checks list (docs/format.md#checks): its shape, and the files that may carry it. A body's key order is
+    layout lint's (tools/patch_yaml.py)."""
+    checks = data["checks"]
+    if not checks_allowed(data):
+        kind = data.get("kind")
+        what = {spec.SECURITY: "a security file without ops", spec.MIXED: "a mixed file without security ops"}
+        return [
+            "checks: only a security file with ops, or a mixed file with security ops, may carry checks; this is"
+            f" {what.get(kind, f'a {kind} file')}"
+        ]
+    if not isinstance(checks, list) or not checks:
+        return ["checks must be a non-empty list"]
+    errs = []
+    if isinstance(data.get("provenance"), dict) and not checked_contents(data):
+        errs.append("checks need an authored_against content without kind or with kind: security to be evaluated on")
+    for i, check in enumerate(checks):
+        where = f"check {i}"
+        try:
+            kind, body = engine.unpack_check(check)
+        except engine.OpError as e:
+            errs.append(f"{where}: {e}; the check types are {list(spec.CHECK_TYPES)}")
+            continue
+        fields, required = spec.CHECK_FIELDS[kind], spec.CHECK_REQUIRED[kind]
+        if kind == spec.ABSENT and isinstance(body, dict) and "within" in body:
+            errs.append(f"{where}: within is only for present checks")
+            continue
+        if not isinstance(body, dict) or not set(required) <= set(body) <= set(fields):
+            optional = [k for k in fields if k not in required]
+            note = f" ({' and '.join(optional)} optional)" if optional else ""
+            errs.append(f"{where} {kind}: fields must be {list(fields)}{note}")
+            continue
+        bad = [k for k in fields if k in body and not isinstance(body[k], str)]
+        errs += [f"{where}: {k} must be a string" for k in bad]
+        if "within" in body and "within" not in bad:
+            if not body["within"].strip():
+                errs.append(f"{where}: within must be a non-empty selector")
+            else:
+                errs += _lint_selector(f"{where} within", body["within"])
+        if "path" not in bad:
+            errs += _lint_selector(where, body["path"])
+        if kind == spec.PRESENT:
+            errs += [
+                f"{where}: a param's first <sanitizer> is the only one Galaxy reads: write sanitizer[1] (first predicate)"
+                f" in {field}"
+                for field in ("within", "path")
+                if field in body and field not in bad and unindexed_sanitizer(body[field])
+            ]
+        if "pattern" in body and "pattern" not in bad:
+            try:
+                re.compile(body["pattern"])
+            except re.error as e:
+                errs.append(f"{where}: pattern doesn't compile: {e}")
+            if not body["pattern"]:
+                errs.append(f"{where}: pattern must be non-empty")
+        if "reason" not in bad and body["reason"].strip() in ("", "TODO"):
+            errs.append(f"{where}: reason must be a non-empty string")
+    return errs
+
+
 def _lint_op(i, op):
     errs = []
     try:
@@ -342,20 +657,19 @@ def _lint_op(i, op):
         errs.append(f"op {i}: old == new")
     if kind == "replace_element" and target in (".", ""):
         errs.append(f"op {i}: replace_element on the tool root is forbidden")
-    attrs = "|".join(spec.FORBIDDEN_ROOT_ATTRS)
-    if re.search(rf"(^|/)\.?/?@({attrs})\b", target):
-        errs.append(f"op {i}: the selector targets a tool identity attribute")
     if re.search(r"requirement|container", target):
         errs.append(f"op {i}: compat ops can't touch requirements")
-    try:
-        if target not in (".", ""):
-            etree.Element("tool").findall(target)
-    except SyntaxError as e:
-        errs.append(f"op {i}: invalid selector {target!r}: {e}")
+    errs += _lint_selector(f"op {i}", target)
     if kind == "add_element":
         pos = body["position"]
         if pos not in ("first", "last") and not re.fullmatch(r"(before|after):\S.*", str(pos)):
             errs.append(f"op {i}: position must be first, last, before:<child path> or after:<child path>")
+        elif pos not in ("first", "last"):
+            child = pos.partition(":")[2]
+            child_errs = _lint_selector(f"op {i} position", child)
+            if not child_errs and _GALAXY_ROOT_SELF.match(child.strip()):  # (the parent itself: no child)
+                child_errs = [f"op {i}: position must be first, last, before:<child path> or after:<child path>"]
+            errs += child_errs
     for fk in ("old", "new"):
         if kind == "replace_text" or fk not in body:
             continue
@@ -369,6 +683,107 @@ def _lint_op(i, op):
         if any(isinstance(x.tag, str) and x.tag in spec.REQUIREMENT_TAGS for x in frag.iter()):
             errs.append(f"op {i}: compat ops can't touch requirements")
     return errs
+
+
+# ---- reproducibility_reason below the proposed level ---------------------------------------
+# Galaxy's rule "reproducibility below the proposed level needs reproducibility_reason", which Galaxy enforced when it
+# loaded a file (PatchFile._check_ops_fields in lib/galaxy/tool_util/patches/model.py) until its lenient loading on
+# galaxyproject/galaxy#25233 (af8296f0c45) dropped it. Lint carries it now, ported as Galaxy wrote it: propose_level,
+# _op_tags, op_touches_requirements, policy_governs and policy_ops from model.py, parse_fragment, selector_tag and
+# selects_root from xmlutil.py. The proposal never is identical, so every compat file here needs a reason.
+_GALAXY_STRUCTURAL_TAGS = frozenset({"tool", "inputs", "section", "conditional", "when", "repeat"})
+_GALAXY_VALIDATOR_TAGS = frozenset({"validator", "param"})
+_GALAXY_UNUSUAL_TAGS = frozenset(
+    {"sanitizer", "valid", "mapping", "add", "remove", "command", "configfile", "configfiles"}
+)
+_GALAXY_REQUIREMENT_TAGS = frozenset({"requirements", "requirement", "container"})
+_GALAXY_FRAGMENT_PARSER = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
+_GALAXY_PREDICATE = re.compile(r"\[[^\]]*\]")
+_GALAXY_REQUIREMENT_SELECTOR = re.compile(r"requirement|container")
+_GALAXY_ROOT_SELF = re.compile(r"^\.?(\[[^\]]*\])*$")
+
+
+def _galaxy_parse_fragment(text):
+    return etree.fromstring(text.strip().encode("utf-8"), parser=_GALAXY_FRAGMENT_PARSER)
+
+
+def _galaxy_selector_tag(path):
+    """Tag of the last ElementPath step with predicates stripped; None for the root."""
+    if _GALAXY_ROOT_SELF.match(path.strip()):
+        return None
+    last = _GALAXY_PREDICATE.sub("", path).rstrip("/").split("/")[-1]
+    return last or None
+
+
+def _galaxy_op_parts(op):
+    """(selector, fragments) of an op, as Galaxy's op bodies give them."""
+    kind, body = engine.unpack(op)
+    selector = body["parent"] if kind == "add_element" else body["path"]
+    if not isinstance(selector, str) or _lint_selector("op", selector):
+        raise ValueError(f"invalid selector {selector!r}")  # Galaxy refuses the file before it proposes a level
+    if kind == "add_element":
+        return selector, [body["new"]]
+    if kind == "replace_element":
+        return selector, [body["old"], body["new"]]
+    return selector, []
+
+
+def _galaxy_op_touches_requirements(selector, fragments):
+    if _GALAXY_REQUIREMENT_SELECTOR.search(selector):
+        return True
+    return any(
+        isinstance(e.tag, str) and e.tag in _GALAXY_REQUIREMENT_TAGS
+        for f in fragments
+        for e in _galaxy_parse_fragment(f).iter()
+    )
+
+
+def _galaxy_op_tags(selector, fragments):
+    tags = {_galaxy_selector_tag(selector)} | {str(_galaxy_parse_fragment(f).tag) for f in fragments}
+    return {t for t in tags if t is not None} - _GALAXY_STRUCTURAL_TAGS
+
+
+def galaxy_propose_level(ops):
+    """Galaxy's proposal for ops: the lowest level their targets allow; never identical."""
+    unusual = False
+    for op in ops:
+        selector, fragments = _galaxy_op_parts(op)
+        tags = _galaxy_op_tags(selector, fragments)
+        if _galaxy_op_touches_requirements(selector, fragments):
+            return "ordinary_inputs"
+        if "validator" in tags and tags <= _GALAXY_VALIDATOR_TAGS:
+            continue
+        if tags & _GALAXY_UNUSUAL_TAGS:
+            unusual = True
+        else:
+            return "ordinary_inputs"
+    return "unusual_inputs" if unusual else "rejects_inputs"
+
+
+def policy_ops(data):
+    """The ops reproducibility describes: all of them, except in a mixed file with security ops, only those."""
+    ops = data["ops"]
+    if data.get("kind") != spec.MIXED:
+        return ops
+    kinds = [op.get("kind") for op in ops]
+    return [op for op, k in zip(ops, kinds) if k == spec.SECURITY or spec.SECURITY not in kinds]
+
+
+def reason_below_proposal(data):
+    """The error for a file whose level is below Galaxy's proposal without a reproducibility_reason, else None.
+
+    python2to3 files are identical by construction, so they are exempt. A file whose ops other rules refuse isn't
+    judged. This collection lints compat files only; the rule is Galaxy's, for every kind."""
+    level = data.get("reproducibility")
+    if data.get("kind") == spec.PYTHON2TO3 or level not in spec.LEVELS or data.get("reproducibility_reason"):
+        return None
+    try:
+        proposed = galaxy_propose_level(policy_ops(data))
+    except (engine.OpError, etree.XMLSyntaxError, AttributeError, KeyError, TypeError, ValueError):
+        return None
+    if spec.LEVELS.index(level) < spec.LEVELS.index(proposed):
+        return f"reproducibility below the proposed {proposed!r} needs reproducibility_reason"
+    return None
 
 
 def lint_patch(data):
@@ -391,6 +806,10 @@ def lint_patch(data):
     for k in ("reproducibility_doc", "reproducibility_reason"):
         if k in data and (not isinstance(data[k], str) or data[k].strip() in ("", "TODO")):
             errs.append(f"{k} must be a non-empty string")
+    if isinstance(data.get("ops"), list) and data["ops"]:
+        below = reason_below_proposal(data)
+        if below:
+            errs.append(below)
     if "param_model" in data and data["param_model"] != "unknown":
         errs.append("param_model may only be 'unknown'")
     ops = data.get("ops")
@@ -399,8 +818,11 @@ def lint_patch(data):
     elif isinstance(ops, list):
         for i, op in enumerate(ops):
             errs += _lint_op(i, op)
+    if "checks" in data:
+        errs += _lint_checks(data)
     if "provenance" in data:
         errs += _lint_provenance(data["provenance"], data)
+        errs += _lint_open_upstream(data)
     return errs
 
 
@@ -514,8 +936,9 @@ def _check_applied(where, r):
 def deep_lint(data, contents, record=None):
     """Evaluate a file on each content in provenance.authored_against (applied, idempotent, stable selectors, the same
     parameter model; for that kind's unit when the entry has a kind) and at each upstream entry's merge (its
-    merge_state, default already_applied; for the entry's kind's unit in a mixed file). When record is a list, each
-    evaluation is appended to it (see lint --report)."""
+    merge_state, default already_applied; for the entry's kind's unit in a mixed file). A file's checks are evaluated
+    on the security contents (checks_authored_problems) and at the security upstream merges (checks_merge_problems).
+    When record is a list, each evaluation is appended to it (see lint --report)."""
     errs = []
     paths = []
     for a in data["provenance"]["authored_against"]:
@@ -535,6 +958,8 @@ def deep_lint(data, contents, record=None):
         problem = _check_applied(where, r)
         if problem:
             errs.append(problem)
+        if data.get("checks") and kind in spec.CHECKED_KINDS:
+            errs += checks_authored_problems(where, data, root)
     for u in data.get("upstream") or []:
         want = u.get("merge_state", engine.ALREADY_APPLIED)
         kind = u.get("kind") if data.get("kind") == spec.MIXED else None
@@ -554,7 +979,97 @@ def deep_lint(data, contents, record=None):
                 record.append(_evaluation(upstream, contents, u["repo"], u["merge_commit"], path, want, r, kind))
             if r["state"] != want:
                 errs.append(f"{where}: {r['state']}, expected {want}")
+            if data.get("checks") and u.get("kind") in spec.CHECKED_KINDS:
+                errs += checks_merge_problems(where, data, root)
     return errs
+
+
+def checks_authored_problems(where, data, root):
+    """Deep lint of the checks on a content the file was written for (root, expanded): each check fails on it, since
+    the hole is there, except a guard (is_guard), which may pass there when guard_proof proves it can fail on the
+    patched tool; at least one of the file's checks fails on it. Every check passes on the tool Galaxy loads from it
+    with every unit of the file applied and, for a mixed file with compat ops, on the tool with its compat unit left
+    out, which a Galaxy below the compat ops' needed_from loads (so a check can't pass only because a compat op ran)."""
+    checks = data["checks"]
+    authored = check_outcomes(data, root)
+    loaded = loaded_root(data, root)
+    passing = [i for i, (ok, _) in authored.items() if ok]
+    errs = [_check_message(where, data, i, "authored", authored[i][1]) for i in passing if not is_guard(checks[i])]
+    if not errs and len(passing) == len(authored):
+        errs.append(f"{where}: {NO_FAILING_CHECK}")
+    for i in passing:
+        why = guard_proof(checks[i], loaded) if is_guard(checks[i]) else None
+        if why:
+            errs.append(
+                f"{where}: check {i} passes on the content the file was written for and can't be proved to fail: {why}"
+            )
+    patched = check_outcomes(data, loaded)
+    errs += [_check_message(where, data, i, "patched", shown) for i, (ok, shown) in patched.items() if not ok]
+    if data.get("kind") == spec.MIXED and unit_ops(data, spec.COMPAT):
+        for i, (ok, shown) in check_outcomes(data, loaded_root(data, root, skip=(spec.COMPAT,))).items():
+            if not ok and patched[i][0]:
+                errs.append(_check_message(where, data, i, "without_compat", shown))
+    return errs
+
+
+def checks_merge_problems(where, data, root):
+    """Deep lint of the checks at an upstream entry's merge (root, expanded): every check passes on the merged content,
+    whatever the entry's merge_state, since upstream's fix must pass them; a check provenance.open_upstream lists fails
+    there instead, since the merge leaves its hole open."""
+    still_open = open_upstream(data)
+    return [
+        _check_message(where, data, i, "open" if i in still_open else "merge", shown)
+        for i, (ok, shown) in check_outcomes(data, root).items()
+        if ok == (i in still_open)
+    ]
+
+
+# The file-level rule on a content the file was written for (checks_authored_problems).
+NO_FAILING_CHECK = (
+    "no check fails on the content the file was written for: absent checks without a pattern may pass there, so the"
+    " file needs a check that finds the hole"
+)
+# How deep lint words a broken rule, by check type (an absent check without a pattern has its own wording):
+# authored (the check passes on a content the file was written for), patched and without_compat (it fails on the patched
+# tool, with or without the compat ops), merge (it fails at an upstream merge) and open (a check provenance.open_upstream
+# lists passes at an upstream merge).
+_ABSENT_PATH = "absent without pattern"
+_CHECK_MESSAGES = {
+    spec.ABSENT: {
+        "authored": "doesn't match the content the file was written for",
+        "patched": "matches the patched tool",
+        "without_compat": "matches the patched tool without its compat ops",
+        "merge": "matches the merged content",
+        "open": "isn't open upstream any more (it doesn't match the merged content): drop it from open_upstream",
+    },
+    _ABSENT_PATH: {
+        "patched": "selects an element in the patched tool",
+        "without_compat": "selects an element in the patched tool without its compat ops",
+        "merge": "selects an element in the merged content",
+        "open": "isn't open upstream any more (it selects no element in the merged content): drop it from open_upstream",
+    },
+    spec.PRESENT: {
+        "authored": "already finds its guard in the content the file was written for",
+        "patched": "doesn't find its guard in the patched tool",
+        "without_compat": "doesn't find its guard in the patched tool without its compat ops",
+        "merge": "doesn't find its guard in the merged content",
+        "open": "isn't open upstream any more (it finds its guard in the merged content): drop it from open_upstream",
+    },
+}
+
+
+def _check_message(where, data, i, rule, shown):
+    """A deep-lint problem with check i, and what it shows: the text an absent check matches, the element an absent
+    check without a pattern selects, what a present check finds where it shouldn't, or the element of within under
+    which it finds nothing."""
+    kind, body = engine.unpack_check(data["checks"][i])
+    wording = _ABSENT_PATH if kind == spec.ABSENT and "pattern" not in body else kind
+    message = f"{where}: check {i} {_CHECK_MESSAGES[wording][rule]}"
+    if not shown or rule == "open":
+        return message
+    if wording == _ABSENT_PATH:
+        return f"{message}: {shown[0]}"
+    return f"{message} under {shown[0]}" if kind == spec.PRESENT and rule != "authored" else f"{message}: {shown[0]!r}"
 
 
 def _evaluation(role, contents, repo, commit, path, expected, r, kind=None):

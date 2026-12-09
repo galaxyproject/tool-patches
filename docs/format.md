@@ -2,7 +2,7 @@
 
 This is the reference for `format_version: 1` as this collection uses it. `tools/checker.py lint` enforces it, with constants from `tools/spec.py`; the [Lint](#lint) section at the end lists the rules.
 
-The format is shared with Galaxy's tool patch support (`lib/galaxy/tool_util/patches`). It defines four file kinds, `compat`, `security`, `python2to3` and `mixed` ([Kinds](#kinds)), plus optional fields such as `advisory`. This collection holds `kind: compat` files today, and lint accepts nothing else; security and python2to3 patches are coming. The fields, ops and lint rules below are the compat subset. [Reproducibility](#reproducibility) spells out what each kind may change about a job, and what Galaxy does with that, for every kind.
+The format is shared with Galaxy's tool patch support (`lib/galaxy/tool_util/patches`). It defines four file kinds, `compat`, `security`, `python2to3` and `mixed` ([Kinds](#kinds)), plus optional fields such as `advisory` and [`checks`](#checks). This collection holds `kind: compat` files today, and lint accepts nothing else; security and python2to3 patches are coming. The fields, ops and lint rules below are the compat subset. [Reproducibility](#reproducibility) spells out what each kind may change about a job, and what Galaxy does with that, for every kind.
 
 <a id="collection-layout"></a>
 ## Layout of the collection
@@ -63,6 +63,15 @@ Everything a tool reads is a field: the contents a file was written for are in [
 
 Unknown keys are rejected. Files list the fields in this order (`spec.TOP_LEVEL_ORDER`), and lint reports a file that doesn't.
 
+<a id="adding-fields"></a>
+**Adding a field.** Lint rejects keys it doesn't know. Galaxy, from the open pull request [galaxyproject/galaxy#25233](https://github.com/galaxyproject/galaxy/pull/25233) (carried to Galaxy's later branches; not yet in a release), loads a file strictly only where a mistake would change what it applies:
+
+- **Strict:** the ops, the file's `kind` and `format_version`, and the fields that gate the ops (`needed_from`, `reproducibility`, `reproducibility_doc`), with the rules tying them to the ops. A file with an invalid one is skipped.
+- **Lenient:** an unknown key at the top level or inside an `upstream` or `galaxy_change` entry is ignored, with one warning per file naming what was left out. A wrongly typed `upstream`, `galaxy_change`, `reproducibility_reason` or `provenance` is dropped (of `upstream` and `galaxy_change`, only the bad entries), and named in the same warning. An unknown upstream `merge_state` reads as `mismatch`.
+- **Lint only:** rules about how a file is written, such as `reproducibility_reason` against the level, the `galaxy_change` rules and the shape of `upstream` entries. Galaxy enforced some of them when it loaded a file, until its lenient loading; this collection's lint carries those too ([Lint](#lint)).
+
+So **a new field that changes whether or how ops apply goes inside `ops`, where Galaxy is strict, or needs a `format_version` bump**: as a new top-level or entry key, an older Galaxy would ignore it as an unknown key and apply the ops anyway (Galaxy's patch file model says the same, from its commit 34cfd0f5145). Plain metadata, which no Galaxy decision reads, can be added freely (to `tools/spec.py` as well, for lint).
+
 | Field | Type | Required | Rules |
 |---|---|---|---|
 | `format_version` | int | yes | `1` |
@@ -72,10 +81,11 @@ Unknown keys are rejected. Files list the fields in this order (`spec.TOP_LEVEL_
 | `upstream` | list | no | see [upstream](#upstream); `[]` and omitting it mean the same |
 | `reproducibility` | `identical` | yes | compat ops never change job results; see [Reproducibility](#reproducibility) |
 | `reproducibility_doc` | string | yes | which jobs the patch affects and how; non-empty, not `TODO` |
-| `reproducibility_reason` | string | no | one sentence on why the outputs are unchanged; non-empty when present |
+| `reproducibility_reason` | string | yes, as `identical` is below every [proposed level](#security-the-fix-may-change-what-jobs-do) | one sentence on why the outputs are unchanged; non-empty, not `TODO` |
 | `param_model` | `unknown` | no | skips deep lint's parameter-model comparison; only for a tool whose parameter model can't be built |
 | `ops` | list | yes | non-empty; see [Ops](#ops) |
-| `provenance` | mapping | yes | the contents the file was written for; string keys only (Galaxy refuses others, such as an unquoted `on:`); see [provenance](#provenance) |
+| `checks` | list | no | security files, and mixed files' security units, only; so lint refuses it in this collection today; see [checks](#checks) |
+| `provenance` | mapping | yes | the contents the file was written for; string keys only (Galaxy drops a `provenance` with others, such as an unquoted `on:`); see [provenance](#provenance) |
 
 <a id="needed_from"></a>
 ### needed_from
@@ -125,10 +135,87 @@ upstream:
 
 Deep lint evaluates the file at each entry's `merge_commit`, at the paths of the file's [`provenance.authored_against`](#provenance) contents in the same repository, and expects the entry's `merge_state`, or `already_applied` when it has none. Each entry is judged by its own state; in a `mixed` file, an entry with a `kind` is judged on that kind's ops.
 
+<a id="checks"></a>
+### checks
+
+What must be absent from, or present in, the tool Galaxy loads: the vulnerable construct a security fix removes, or the guard it adds. A file's ops say how to close a hole; its checks say how to tell that the hole is closed, whoever closed it. Galaxy reads them, so they sit with the fields Galaxy reads, directly after `ops`.
+
+```yaml
+checks:
+- absent:
+    path: command
+    pattern: \$[!*]?[{(\[]?[ \t]*input1\.element_identifier\b
+    reason: The input's element identifier reaches the shell unsanitized.
+```
+
+This check is for Galaxy's test tool `identifier_single_unsanitized`, whose command's first line, `echo 'identifier $input1.element_identifier' > 'output1';`, reads the identifier raw. The pattern finds the identifier in every placeholder spelling Cheetah renders the same (`$x`, `${x}`, `$(x)`, `$[x]`, with an optional `!` or `*` after the `$` and spaces inside the bracket). It also fails on Galaxy's fixed fixture, `identifier_single_unsanitized_fixed`, which starts `#set $clean_identifier = $input1.element_identifier.replace(".", "_")`: replacing dots doesn't clean the quote or the other shell characters, so that fixture still lets them reach the shell, and a check that passed it would be telling the fix by its spelling. A fix that cleans the value with a real cleaning call passes a check that steps over that call ([CONTRIBUTING.md](../CONTRIBUTING.md#write-a-check) has one).
+
+A fix that lives only in the inputs, such as a validator added to a parameter, leaves the command as it was, so there is no construct to forbid. Its check says what must be there instead. For a made-up tool whose text parameter `sample_name` reaches the command, and a fix that adds `<validator type="regex">^[A-Za-z0-9_.-]+$</validator>` to it:
+
+```yaml
+checks:
+- present:
+    path: inputs//param[@name='sample_name']/validator
+    pattern: ^\^\[A-Za-z0-9_.-\]\+\$$
+    reason: The sample name has no validator keeping it out of the shell.
+```
+
+The pattern matches the validator's whole text and is anchored at both ends, so a validator that lets everything through (`^[\s\S]*$`) or one without the fix's end anchor fails the check.
+
+A guard the fix relies on can itself be switched off. Galaxy reads a `sanitize` attribute in two places: on a `<sanitizer>` element, which a false value switches off, and on an `<options>` element directly under `<tool>`, which can turn off sanitizing for every parameter of the tool, `<sanitizer>` elements included (only a false value does). (There is no `sanitize` attribute on `<param>`, and a select parameter's own `<options>` is a different element.) Galaxy reads the value as true only when it is `true`, `yes`, `on` or `1`, in any case; any other value switches sanitizing off. If the same made-up fix adds `<sanitizer invalid_char="">` (with the characters it keeps as children) to `sample_name`, a `present` check on `inputs//param[@name='sample_name']/sanitizer[1][@invalid_char='']` still passes when a variant writes `sanitize="False"` on it. An `absent` check without a `pattern` closes that gap:
+
+```yaml
+checks:
+- present:
+    path: inputs//param[@name='sample_name']/sanitizer[1][@invalid_char='']
+    reason: The sample name has no sanitizer keeping it out of the shell.
+- absent:
+    path: inputs//param[@name='sample_name']/sanitizer[@sanitize]
+    reason: The sample name's sanitizer can be switched off.
+- absent:
+    path: options[@sanitize]
+    reason: The tool's parameter sanitizing can be switched off.
+```
+
+`[@sanitize]` selects the element when the attribute is there at all, whatever its value. An attribute test in a selector compares the value exactly, while Galaxy's reading of it doesn't, so one test per spelling Galaxy reads as false would miss the others. A tool that writes `sanitize="True"` explicitly fails these checks; deep lint shows it on the contents it evaluates, and a check per false spelling that occurs there is the fallback. A `path` is relative to the tool, so `options[@sanitize]` reads only the tool's own `<options>`.
+
+`checks` is a non-empty list. Each check is a mapping with one key, the check type, like an op: `absent` or `present`; a file may carry both. The body's keys are written in this order, all strings:
+
+| Key | Types | Rules |
+|---|---|---|
+| `within` | `present`, optional | the elements to check under: a selector, as `path` is; non-empty. With it, `path` is relative to each element `within` selects. Lint refuses it on `absent` |
+| `path` | both, required | the element(s) to read: a selector with the semantics of an op's `path` ([Ops](#ops)), on the macro-expanded tool. The check reads each matched element's own text, the text `replace_text` reads (lxml `.text`; an element without text reads as an empty string). Attribute predicates (`[@name='x']`) select elements, as in ops; nothing reads an attribute's value as text |
+| `pattern` | both, optional | a Python regular expression, applied with `re.search` and no flags; inline flags such as `(?i)` are the author's business. It must be non-empty and compile |
+| `reason` | both, required | one sentence, what Galaxy shows when the check fails: the exposure, not how to exploit it. Non-empty, not `TODO` |
+
+**Evaluation.**
+
+- An `absent` check fails when its `pattern` is found in the text of any element its `path` matches, and passes otherwise, including when the path matches no element. Without a `pattern`, it fails when its path matches any element, and passes when it matches none. What it shows for a failure is the text its pattern matches or, without a pattern, the start tag of each element its path matches.
+- A `present` check passes when some element its `path` matches has text in which its `pattern` is found, or, without a `pattern`, when its path matches any element. It fails otherwise, including when the path matches no element.
+- A `present` check with `within` passes when **every** element `within` selects has such a match of `path` (and `pattern`) under it, and also when `within` selects nothing. It fails when one of them has none. `within: .//param[@type='text']` with `path: validator` asks for a validator on every text parameter; `within: .//param[@name='sample_name']` asks for one where that parameter exists, and passes where a later version drops it.
+- A `present` check reads a parameter's first `<sanitizer>` only. Galaxy reads a parameter's sanitizer as its first `<sanitizer>` child and ignores any later one, so a guard found in a second sanitizer would pass the check while Galaxy doesn't apply it. Each step of a `present` check's `path` or `within` whose tag is `sanitizer` takes `[1]` as its first predicate: `sanitizer[1][@invalid_char='']` is the first sanitizer when it has that attribute (written the other way round, `sanitizer[@invalid_char=''][1]` would be the first sanitizer that has it in XPath; with `[1]` first, the reading doesn't depend on the selector engine), and `.//sanitizer[1]/valid` reaches only first sanitizers' `valid`. Lint refuses another spelling. `absent` checks, such as the switch checks above, read every sanitizer, the stricter reading.
+- A `present` check never counts an element whose `negate` attribute is true as a match. A validator with `negate="true"` inverts its test: it lets through what its expression keeps out, so it is no guard. The value is read as Galaxy reads a validator's `negate`: `true`, `yes`, `on`, `y`, `t` or `1`, in any case, surrounding whitespace ignored. Any other value, or no attribute, isn't negated. This holds for whatever element `path` matches, so a negated validator never satisfies the check, with or without a `pattern`; with `within`, a negated element under a site isn't that site's guard, and a non-negated match beside it still is. `absent` checks read every element their path matches, negated or not.
+
+When all of a file's checks pass, the hole is closed in the loaded tool.
+
+**Which files.** A `security` file with ops, or a `mixed` file with security ops, whose checks belong to its security unit; a mixed file's compat and python2to3 units have none. No other file may carry checks: not `compat` or `python2to3` files, and not a security file with only an `advisory`. This collection holds compat files only, so lint refuses `checks` in every file here today.
+
+**What Galaxy does with them** (the open pull request [galaxyproject/galaxy#25233](https://github.com/galaxyproject/galaxy/pull/25233), at its head 6346d2327bb). Ops stay first-collection-only: Galaxy applies the ops of the first collection in `tool_patch_paths` that has a file for the key. Checks come from *every* collection with a file for the key, shadowed ones included, and run on the tool Galaxy finally loads, whatever patched it: this collection, a site's own collection listed first, an admin's edit, or an upstream fix. So a security fix dropped for any reason (a site file listed first, a file Galaxy can't use, a `mismatch`, a [reproducibility cap](#what-galaxy-does-with-the-level)) still shows. A failing check gives the tool the security state `exposed`, with the check's `reason`; it is a report, and the tool still loads. A passing check after a `mismatch` means the hole was fixed some other way.
+
+**Status.** #25233 runs checks: both types, `within`, an optional `pattern` on both, the negate rule (on `present` checks only), checks gathered from every collection's file, and the state `exposed`, as a report only. It is still open and in no Galaxy release, so no file with `checks` goes into `main` until #25233 is merged and the maintainers say so.
+
+**Deep lint** evaluates each check on the security contents the file names (see [Lint](#lint)):
+
+1. each check with a `pattern`, and each `present` check, fails on each `provenance.authored_against` content without a `kind` or with `kind: security`: the hole is there in what the file was written for, and a check that passes there can't tell the hole from the fix. An `absent` check without a `pattern` may pass there, since it can guard a guard the fix adds, such as the sanitizer above, which the authored content lacks; but only when deep lint proves it can fail. Its `path` must end in an attribute test, `[@a]` or `[@a='v']`. Without that test the path selects the elements to switch: where it selects some in the patched tool, setting `a` on all of them (to `False` for `[@a]`, to `v` for `[@a='v']`) must make the check fail; where it selects none and is a single step under the tool, such as `options`, adding that element under the tool with `a` set the same way (`<options sanitize="False"/>`) must. Otherwise, as with a misspelt parameter name that selects nothing anywhere, the check must fail on the authored contents like any other. At least one of the file's checks fails on each of those contents, so a file can't consist only of guards that never fire;
+2. each check passes on the tool loaded from each of those contents, with all of the file's units applied (each on the result of the ones before, as Galaxy applies them), and, in a mixed file with compat ops, on the tool loaded with its compat ops left out, as a Galaxy below their `needed_from` loads it: a check must not pass only because a compat op ran;
+3. each check passes on the content at the `merge_commit` of each `upstream` entry without a `kind` or with `kind: security`, whatever its `merge_state`: the upstream fix must pass the check, and a `mismatch` merge that passes is the "fixed some other way" case. A check whose hole those merges leave open is listed in [`provenance.open_upstream`](#open_upstream) and must fail there instead.
+
+[CONTRIBUTING.md](../CONTRIBUTING.md#write-a-check) says how to write a check. Not in the format yet: a site's waiver of a failing check, check kinds on single ops, a field for regular expression flags, selectors that read attribute values, and checks on files with only an `advisory`.
+
 <a id="provenance"></a>
 ### provenance
 
-The collection's own metadata about the file, last in the file. Galaxy reads the key but doesn't validate what is in it. It has one key, `authored_against`: a non-empty list of the contents the file was written for, each one the tool as it is in a content repository. In this collection every entry is a git commit:
+The collection's own metadata about the file, last in the file. Galaxy reads the key but doesn't validate what is in it. Its keys are `authored_against` and, in a file with checks, `open_upstream`, in that order. `authored_against` is a non-empty list of the contents the file was written for, each one the tool as it is in a content repository. In this collection every entry is a git commit:
 
 | Key | Rules |
 |---|---|
@@ -147,7 +234,22 @@ provenance:
     path: tools/hicexplorer/hicMergeMatrixBins.xml
 ```
 
-List each content the file was checked on; deep lint evaluates each one. Galaxy accepts `provenance` and the upstream keys `dropped`, `variant` and `merge_state` from the Galaxy change that adds them ([CONTRIBUTING.md](../CONTRIBUTING.md#galaxy-versions-that-read-these-files) names it); an older Galaxy refuses a file with them as having unknown keys.
+List each content the file was checked on; deep lint evaluates each one.
+
+<a id="open_upstream"></a>
+`open_upstream` lists the [checks](#checks) whose hole the security upstream merges leave open: the upstream PR fixed other holes, not this one. It is a non-empty list of distinct check indexes into `checks`, in ascending order, each naming a check, and only in a file with checks and an `upstream` entry without a `kind` or with `kind: security`. Deep lint requires each listed check to **fail** at every such merge, instead of passing there, and still to fail on the contents the file was written for and pass on the patched tool. When a later merge closes the hole, deep lint reports `check N isn't open upstream any more`, and the index is dropped. It is for lint only: Galaxy doesn't read it.
+
+```yaml
+provenance:
+  authored_against:
+  - repo: example/tools
+    commit: 0123456789abcdef0123456789abcdef01234567
+    path: tools/sample/sample.xml
+  open_upstream:
+  - 0
+```
+
+Galaxy accepts `provenance` and the upstream keys `dropped`, `variant` and `merge_state` from the Galaxy change that adds them ([CONTRIBUTING.md](../CONTRIBUTING.md#galaxy-versions-that-read-these-files) names it); an older Galaxy refuses a file with them as having unknown keys.
 
 <a id="reproducibility"></a>
 ## Reproducibility
@@ -183,12 +285,12 @@ Because they are `identical`, the site caps below never block compat or python2t
 A security fix sometimes has to change how the tool behaves to make it safe: refusing a value that could inject a command, quoting or sanitizing a value before it reaches the shell, cleaning file names, or, rarely, updating a requirement. Those changes are the point of the patch, and the level says how far they reach.
 
 - **The fix only.** Upstream PRs often bundle behaviour changes with a security fix, and upstream bumps the version for them. A patch carries only the fix; otherwise an old version string would behave like the new one. When one upstream edit is both the fix and a behaviour change, a security-only variant keeps the old behaviour where it can. So `ordinary_inputs` should mean that the fix *itself* changes ordinary jobs, which should be rare.
-- **A proposed level from the ops.** Galaxy proposes the lowest level the ops' targets allow, looking at the elements each op selects or inserts and ignoring the structural ones (`tool`, `inputs`, `section`, `conditional`, `when`, `repeat`):
-  - only validators inside a `<param>`: `rejects_inputs`;
-  - also sanitizers (`sanitizer`, `valid`, `mapping`, `add`, `remove`) or the text of the `command` or a `configfile`: `unusual_inputs`;
-  - requirements, or anything else: `ordinary_inputs`.
+- **A proposed level from the ops.** Lint proposes the lowest level the ops' targets allow, from the last step of each op's selector (predicates stripped) and the root tag of each fragment it inserts or replaces, ignoring the structural tags (`tool`, `inputs`, `section`, `conditional`, `when`, `repeat`):
+  - `validator`, with nothing besides it but `param`: `rejects_inputs`;
+  - a sanitizer tag (`sanitizer`, `valid`, `mapping`, `add`, `remove`), `command`, `configfile` or `configfiles`: `unusual_inputs`;
+  - requirements (named in the selector or anywhere in a fragment), or anything else: `ordinary_inputs`.
 
-  The proposal is never `identical`. A file may declare a higher level than the proposal. A lower one needs `reproducibility_reason`, one sentence saying why the lower level is right, and Galaxy refuses (skips) a file below its proposal without one.
+  The file's proposal is the highest of its ops'; in a mixed file only the security ops count, unless it has none, and python2to3 files are exempt. The proposal is never `identical`, so every compat file gives a reason. A file may declare a higher level than the proposal. A lower one needs `reproducibility_reason`, one sentence saying why the lower level is right. This is Galaxy's rule, which Galaxy enforced when it loaded a file until its lenient loading on #25233 left it to lint (`checker.reason_below_proposal`).
 - **`changes_requirements: true`** marks a file whose ops change `<requirements>` (packages or containers). Galaxy checks it against the ops, which must touch requirements exactly when it is set. It is independent of the level.
 - **In a mixed file**, `reproducibility`, `reproducibility_doc` and `changes_requirements` describe the security ops. Compat ops in a mixed file can't touch requirements.
 
@@ -284,12 +386,13 @@ Two properties must hold wherever a file is `applied`; `checker.py check` and de
 
 - **collection.yml**: exactly the four keys, `format_version: 1`, a CalVer `version`, and a current `digest`.
 - **Paths**: every file under `patches/` is a `.yml` key as in [Keys and paths](#keys-and-paths), with a path-safe version.
-- **Fields**: the [top-level fields](#top-level-fields), their types and order, `kind: compat`, `reproducibility: identical`, a quoted `needed_from`, well-formed `galaxy_change` and [`upstream`](#upstream) entries, and a [`provenance`](#provenance) with full commit shas.
-- **Ops**: exactly one op type with exactly its fields, an exact positive `occurrences`, `old != new`, parsable selectors and fragments, no identity or requirement targets, a valid `position`.
+- **Fields**: the [top-level fields](#top-level-fields), their types and order, `kind: compat`, `reproducibility: identical` with a `reproducibility_reason` (below the [proposed level](#security-the-fix-may-change-what-jobs-do)), a quoted `needed_from`, well-formed `galaxy_change` and [`upstream`](#upstream) entries, and a [`provenance`](#provenance) with full commit shas.
+- **Ops**: exactly one op type with exactly its fields, an exact positive `occurrences`, `old != new`, parsable selectors (every tag name a selector names, in predicates such as `[valid]` too, and every attribute name a predicate tests, one lxml accepts; no `!=`, which lxml's ElementPath doesn't support and with which it matches nothing; no white space outside a quoted predicate value, so `[@name='x']`, not `[@name = 'x']`: lxml raises on `inputs/param x` only when it evaluates it; no `{` outside a quoted value, since tool XML has no namespaced names such as `{urn:x}param`) and fragments, no identity or requirement targets, a valid `position` (its `before:` or `after:` child path a selector held to the same rules, and not the parent itself, as `before:.` would be).
+- **Checks**: only in the files that may carry them ([checks](#checks); none in this collection today); a non-empty list, each check one `absent` key with `path` and `reason` and optionally `pattern`, or one `present` key with `path` and `reason` and optionally `within` and `pattern`, all strings; `within` (on `present` only) non-empty and, like `path`, a valid op selector, with the same name and `!=` rules; in a `present` check, each `sanitizer` step of `path` or `within` with `[1]` as its first predicate; `pattern`, when given, non-empty and a regular expression that compiles (lint prints Python's error); `reason` non-empty and not `TODO`; at least one `provenance.authored_against` content without `kind` or with `kind: security`, for deep lint to evaluate them on; [`provenance.open_upstream`](#open_upstream), when present, a non-empty, distinct, ascending list of indexes of the file's checks, in a file with a security `upstream` entry.
 - **Comments**: no comment line, in the header or elsewhere, shaped like metadata ([Header](#header)).
-- **Layout**: key order (top-level, inside each `upstream` entry and inside `provenance`) and the [multi-line value](#reading-multi-line-values) style.
+- **Layout**: key order (top-level, inside each `upstream` entry, inside each check and inside `provenance`) and the [multi-line value](#reading-multi-line-values) style.
 
-`make lint-deep` adds deep lint: for each file it extracts every git content in `provenance.authored_against` from a local git clone (`git archive`, nothing from the clone is run), expands it with Galaxy's macro expansion, and expects `applied`, an idempotent result, stable selectors, no op that reaches into requirements, and an unchanged parameter model. It then evaluates the file at each `upstream` entry's merge commit and expects the entry's `merge_state`, or `already_applied`. Clones are found as `--repo OWNER/NAME=PATH`, or by repository name under `$TOOL_PATCHES_CLONES` (default `.clones/`):
+`make lint-deep` adds deep lint: for each file it extracts every git content in `provenance.authored_against` from a local git clone (`git archive`, nothing from the clone is run), expands it with Galaxy's macro expansion, and expects `applied`, an idempotent result, stable selectors, no op that reaches into requirements, and an unchanged parameter model. It then evaluates the file at each `upstream` entry's merge commit and expects the entry's `merge_state`, or `already_applied`. A file with [checks](#checks) also has them evaluated on those contents: each must fail on the security contents it was written for (an `absent` check without a `pattern` may pass there when deep lint [proves it can fail](#checks)), and at least one of the file's checks must fail on each of them; every check must pass on the patched tool (also without its compat ops) and at each security upstream merge, or fail there when `provenance.open_upstream` lists it; a problem names the check by its index and the content, with what the check shows there: the text an `absent` check matches, the element an `absent` check without a `pattern` selects, what a `present` check finds where it should fail, or the element of `within` under which it finds nothing. Clones are found as `--repo OWNER/NAME=PATH`, or by repository name under `$TOOL_PATCHES_CLONES` (default `.clones/`):
 
 ```sh
 git clone --bare https://github.com/galaxyproject/tools-iuc.git .clones/tools-iuc

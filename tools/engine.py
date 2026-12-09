@@ -3,9 +3,12 @@
 The rules are the ones Galaxy's patch engine follows (docs/format.md#how-a-file-is-evaluated): each op is classified
 as POST (already fixed), PRE (ready to apply) or NEITHER; all POST is already_applied, all PRE is applied (atomically),
 anything else is a mismatch. Compat ops whose needed_from is above the running Galaxy series are skipped.
+
+A file's checks (docs/format.md#checks) are evaluated on the tool Galaxy finally loads, separately from its ops.
 """
 
 import copy
+import re
 
 from lxml import etree
 
@@ -187,6 +190,69 @@ def touches_requirements(root, op):
 def selector_counts(root, ops):
     """Node count matched by each op's path/parent."""
     return [len(find(root, unpack(op)[1].get("path", unpack(op)[1].get("parent")))) for op in ops]
+
+
+def unpack_check(check):
+    """(check type, body) of one entry of a file's checks."""
+    if not isinstance(check, dict) or len(check) != 1:
+        raise OpError(f"a check must be a single check-type key: {check!r}")
+    ((kind, body),) = check.items()
+    if kind not in spec.CHECK_TYPES:
+        raise OpError(f"unknown check {kind}")
+    return kind, body
+
+
+def start_tag(el):
+    """An element's start tag, as <tag a="v"> with its attributes in document order: how a check shows an element."""
+    attrs = "".join(f' {k}="{v}"' for k, v in el.attrib.items())
+    return f"<{el.tag}{attrs}>"
+
+
+# galaxy.util.asbool's true values, which Galaxy reads a validator's negate with (trimmed, in any case)
+_TRUE_VALUES = frozenset({"true", "yes", "on", "y", "t", "1"})
+
+
+def negated(el):
+    """Whether el's negate attribute is true, read as Galaxy reads a validator's (galaxy.util.asbool): a negated
+    validator inverts its test, so a present check doesn't count the element as a match. Any other value, or no
+    attribute, isn't negated."""
+    return el.get("negate", "").strip().lower() in _TRUE_VALUES
+
+
+def _found(base, kind, body):
+    """What a check's path (and pattern) finds from base: for each element the path matches, in document order, the
+    first match of the pattern in the element's own text (lxml .text, as replace_text reads it; no text reads as "");
+    without a pattern, the element itself, as its start tag. A present check skips negated elements; an absent check
+    reads every element its path matches."""
+    els = find(base, body["path"])
+    if kind == spec.PRESENT:
+        els = [e for e in els if not negated(e)]
+    if body.get("pattern") is None:
+        return [start_tag(e) for e in els]
+    pattern = re.compile(body["pattern"])
+    return [m.group(0) for e in els if (m := pattern.search(e.text or ""))]
+
+
+def check_outcome(root, check):
+    """(passes, what to show) for one check on root (docs/format.md#checks).
+
+    - absent: fails when its path and pattern find anything, or, without a pattern, when its path matches any element
+      (negated or not); shows what they find.
+    - present: passes when its path (and pattern) find something; shows what they find. An element whose negate
+      attribute is true (negated) is never a match.
+    - present with within: passes when they find something under every element within selects, also when within
+      selects none; when it fails, shows the start tags of the elements under which they find nothing.
+    """
+    kind, body = unpack_check(check)
+    if kind == spec.ABSENT:
+        found = _found(root, kind, body)
+        return not found, found
+    if "within" not in body:
+        found = _found(root, kind, body)
+        return bool(found), found
+    per_site = [(site, _found(site, kind, body)) for site in find(root, body["within"])]
+    missing = [start_tag(site) for site, found in per_site if not found]
+    return (False, missing) if missing else (True, [x for _, found in per_site for x in found])
 
 
 def _series(s):

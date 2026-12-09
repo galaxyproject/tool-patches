@@ -1,0 +1,225 @@
+"""lxml helpers shared by the patch model and engine."""
+
+import copy
+import re
+from functools import lru_cache
+from typing import (
+    Iterator,
+    List,
+    Optional,
+    Tuple,
+)
+from xml.etree.ElementPath import xpath_tokenizer
+
+from lxml import etree
+
+SINGLETON_TAGS = frozenset(
+    {"configfiles", "command", "inputs", "outputs", "tests", "requirements", "stdio", "help", "sanitizer", "valid"}
+)
+REQUIREMENT_TAGS = frozenset({"requirements", "requirement", "container"})
+ROOT_PATHS = (".", "")
+
+_FRAGMENT_PARSER = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
+_REQUIREMENT_SELECTOR = re.compile(r"requirement|container")
+_ROOT_IDENTITY_ATTR = re.compile(r"(^|/)\.?/?@(id|version|profile|tool_type)\b")
+_ROOT_SELF = re.compile(r"^\.?(\[[^\]]*\])*$")
+_POSITION = re.compile(r"-?\d+")
+
+
+def parse_fragment(text: str) -> etree._Element:
+    """Parse a one-element XML fragment without entity resolution or network access."""
+    return etree.fromstring(text.strip().encode("utf-8"), parser=_FRAGMENT_PARSER)
+
+
+def remove_keeping_tail(el: etree._Element) -> None:
+    """Remove ``el`` from its parent, keeping any non-whitespace tail text in place."""
+    parent = el.getparent()
+    assert parent is not None
+    if el.tail and el.tail.strip():
+        prev = el.getprevious()
+        if prev is not None:
+            prev.tail = (prev.tail or "") + el.tail
+        else:
+            parent.text = (parent.text or "") + el.tail
+    parent.remove(el)
+
+
+def _normalized(el: etree._Element) -> etree._Element:
+    el = copy.deepcopy(el)
+    for c in list(el.iter(etree.Comment, etree.ProcessingInstruction)):
+        parent = c.getparent()
+        if parent is None:
+            continue
+        remove_keeping_tail(c)
+    for e in el.iter():
+        if e.text is not None and not e.text.strip() and len(e):
+            e.text = None
+        if e.tail is not None and not e.tail.strip():
+            e.tail = None
+    el.tail = None
+    return el
+
+
+def canon(el: etree._Element) -> bytes:
+    """C14N bytes ignoring comments, whitespace-only text between children and tail."""
+    return etree.tostring(_normalized(el), method="c14n")
+
+
+@lru_cache(maxsize=4096)
+def canon_fragment(text: str) -> bytes:
+    return canon(parse_fragment(text))
+
+
+def find(root: etree._Element, path: str) -> List[etree._Element]:
+    if path in ROOT_PATHS:
+        return [root]
+    return list(root.findall(path))
+
+
+def element_children(el: etree._Element) -> List[etree._Element]:
+    return [c for c in el if isinstance(c.tag, str)]
+
+
+def selector_is_valid(path: str) -> bool:
+    """Whether lxml's ElementPath reads ``path``, and so does the Python tokenizer ``selector_tags`` uses.
+
+    It is tried on a tool with a child, as the collection's lint does: lxml checks some tag names (such as ``{``)
+    only when it compares them with an element. Python 3.10+'s tokenizer splits a tag at ``!`` where lxml's
+    doesn't, so it can refuse a selector lxml reads (``{urn:x}a!b:c``).
+    """
+    if path in ROOT_PATHS:
+        return True
+    try:
+        etree.fromstring("<tool><x/></tool>").findall(path)
+        list(xpath_tokenizer(path))
+    except (SyntaxError, KeyError, TypeError, ValueError):
+        return False
+    return True
+
+
+def selector_outside_quotes(path: str) -> Iterator[str]:
+    """The characters of ``path`` outside its quoted predicate values (``'...'`` or ``"..."``)."""
+    quote: Optional[str] = None
+    for c in path:
+        if quote:
+            quote = None if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        else:
+            yield c
+
+
+def selector_has_brace_outside_quotes(path: str) -> bool:
+    """Whether ``path`` has a ``{`` outside a quoted predicate value: a namespaced name (``{urn:x}param``).
+
+    Tool XML has no namespaced elements or attributes, and a quote inside the braces (``{urn:'x}param x``) would hide
+    what follows from the white space scan.
+    """
+    return "{" in selector_outside_quotes(path)
+
+
+def selector_has_whitespace_outside_quotes(path: str) -> bool:
+    """Whether ``path`` has white space outside a quoted predicate value (``'...'`` or ``"..."``).
+
+    lxml reads ``inputs/param x`` as a step with an empty tag name and raises only when it evaluates it; it accepts
+    ``[@name = 'x']``, which selectors don't write, so that they keep one form.
+    """
+    return any(c.isspace() for c in selector_outside_quotes(path))
+
+
+def _tokens(path: str) -> List[Tuple[str, str]]:
+    """ElementPath's tokens of ``path``, without white space; raises SyntaxError (or KeyError, ValueError) on one it
+    can't tokenize, such as a prefix without a namespace map."""
+    return [t for t in xpath_tokenizer(path) if t != ("", "")]
+
+
+def selector_tags(path: str) -> List[str]:
+    """The tag names ``path``'s steps name, in order, predicates included (``[valid]``).
+
+    Read from ElementPath's tokens, leaving out attribute names (after ``@``), compared values (after ``=`` or
+    ``!=``), function names (before ``()``) and positions inside predicates (``[1]``, ``last()-1``). For a selector
+    ``selector_is_valid`` accepts.
+    """
+    tokens = _tokens(path)
+    names: List[str] = []
+    depth = 0
+    for i, (op, tag) in enumerate(tokens):
+        depth += {"[": 1, "]": -1}.get(op, 0)
+        if not tag:
+            continue
+        before = tokens[i - 1][0] if i else ""
+        after = tokens[i + 1][0] if i + 1 < len(tokens) else ""
+        if before in ("@", "=", "!=") or after == "()" or (depth and _POSITION.fullmatch(tag)):
+            continue
+        names.append(tag)
+    return names
+
+
+def _tag_is_valid(name: str) -> bool:
+    try:
+        etree.Element(name)
+    except ValueError:
+        return False
+    return True
+
+
+def invalid_selector_tags(path: str) -> List[str]:
+    """The tag names in ``path`` lxml refuses as element names, in order (the rule of the collection's lint).
+
+    ``selector_is_valid`` doesn't see them: once ``{`` is refused, lxml's ElementPath checks no tag name, and one it
+    refuses (``inputs/9x``) just matches nothing.
+    """
+    return [name for name in selector_tags(path) if not _tag_is_valid(name)]
+
+
+def selector_attributes(path: str) -> List[str]:
+    """The attribute names ``path``'s predicates test (``[@name]``, ``[@name='v']``), in order. For a selector
+    ``selector_is_valid`` accepts."""
+    tokens = _tokens(path)
+    return [tag for i, (_, tag) in enumerate(tokens) if tag and i and tokens[i - 1][0] == "@"]
+
+
+def _attribute_is_valid(name: str) -> bool:
+    try:
+        etree.Element("x").set(name, "")
+    except ValueError:
+        return False
+    return True
+
+
+def invalid_selector_attributes(path: str) -> List[str]:
+    """The attribute names in ``path``'s predicates lxml refuses to set, in order (the collection's lint's rule).
+
+    ``selector_is_valid`` doesn't see them: once ``{`` is refused, lxml's ElementPath checks no attribute name, and one
+    it refuses (``[@9x]``) just matches nothing.
+    """
+    return [name for name in selector_attributes(path) if not _attribute_is_valid(name)]
+
+
+def selector_uses_not_equal(path: str) -> bool:
+    """Whether ``path`` compares with ``!=`` outside a quoted value. lxml's ElementPath doesn't support it: such a
+    selector matches nothing. For a selector ``selector_is_valid`` accepts."""
+    # Python 3.10+'s tokenizer reads "!=" as one op. 3.8's and 3.9's (and lxml's) read "[@type!='x']" as the name
+    # "type!" and "[.!='x']" as the name "!", each directly followed by "=": count that as "!=" too (white space
+    # tokens kept, since "! =" isn't "!=" on 3.10 either), so every Python gives 3.10's answer.
+    tokens = list(xpath_tokenizer(path))
+    return any(
+        op == "!=" or (tag.endswith("!") and i + 1 < len(tokens) and tokens[i + 1][0] == "=")
+        for i, (op, tag) in enumerate(tokens)
+    )
+
+
+def selects_root(path: str) -> bool:
+    return bool(_ROOT_SELF.match(path.strip()))
+
+
+def targets_root_identity(path: str) -> bool:
+    return bool(_ROOT_IDENTITY_ATTR.search(path))
+
+
+def selector_mentions_requirements(path: str) -> bool:
+    return bool(_REQUIREMENT_SELECTOR.search(path))
+
+
+def fragment_touches_requirements(text: str) -> bool:
+    return any(isinstance(e.tag, str) and e.tag in REQUIREMENT_TAGS for e in parse_fragment(text).iter())

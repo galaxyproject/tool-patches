@@ -54,3 +54,5 @@ jobs:
             https://github.com/bgruening/galaxytools.git .clones/galaxytools
       - name: Deep lint
         run: make lint-deep PY=python
+      - name: Parity of Galaxy's tool patch package with the tooling (with each file's deep lint)
+        run: make parity PY=python

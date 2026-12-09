@@ -5,9 +5,11 @@ FORMAT_VERSION = 1
 # Lint accepts compat files only for now; docs/format.md names the format's other kinds.
 COMPAT = "compat"
 COLLECTION_KINDS = (COMPAT,)
+SECURITY = "security"
 MIXED = "mixed"
+PYTHON2TO3 = "python2to3"
 # The kinds of ops, in the order a mixed file's units apply, each on the result of the ones before.
-UNIT_ORDER = ("python2to3", "security", COMPAT)
+UNIT_ORDER = (PYTHON2TO3, SECURITY, COMPAT)
 
 LEVELS = ("identical", "rejects_inputs", "unusual_inputs", "ordinary_inputs")
 
@@ -51,6 +53,7 @@ TOP_LEVEL_ORDER = (
     "reproducibility_reason",
     "param_model",
     "ops",
+    "checks",
     "provenance",
 )
 REQUIRED_KEYS = (
@@ -65,11 +68,26 @@ REQUIRED_KEYS = (
 )
 COLLECTION_KEYS = {"name", "version", "format_version", "digest"}
 
+# checks (docs/format.md#checks): what must be absent from, or present in, the tool Galaxy loads, for a security file
+# with ops or a mixed file's security unit. Each check is a mapping with one check-type key. Its body's keys are
+# written in CHECK_ORDER: within (an ops selector, present only: path is then relative to each element it selects),
+# path (an ops selector), pattern (a Python regular expression, re.search; optional for both types: without it, a check
+# reads whether its path selects an element) and reason.
+ABSENT, PRESENT = "absent", "present"
+CHECK_TYPES = (ABSENT, PRESENT)
+CHECK_ORDER = ("within", "path", "pattern", "reason")
+CHECK_FIELDS = {ABSENT: ("path", "pattern", "reason"), PRESENT: CHECK_ORDER}  # the keys each type may have
+CHECK_REQUIRED = {ABSENT: ("path", "reason"), PRESENT: ("path", "reason")}  # and must have
+# The authored_against contents and upstream entries a file's checks are evaluated on: those of the whole file (no
+# kind) and those of its security unit.
+CHECKED_KINDS = (None, SECURITY)
+
 # provenance: the collection's own metadata about a file (Galaxy doesn't validate it). authored_against lists the
 # contents the file was written for: in this collection, a git commit of a content repository with the tool's path
 # (the format's Tool Shed entries, a changeset of the key's own repository, are refused here); kind (mixed files only)
-# limits the content's checks to that kind's unit.
-PROVENANCE_ORDER = ("authored_against",)
+# limits the content's checks to that kind's unit. open_upstream lists the indexes of the checks whose hole the security
+# upstream merges leave open: deep lint requires them to fail at those merges instead of passing (lint only).
+PROVENANCE_ORDER = ("authored_against", "open_upstream")
 AUTHORED_GIT_KEYS = {"repo", "commit", "path"}
 AUTHORED_SHED_KEYS = {"tool_shed", "path"}
 AUTHORED_ORDER = ("repo", "commit", "tool_shed", "path", "kind")
