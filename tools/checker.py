@@ -549,21 +549,21 @@ def _policy_upstream(ups):
         if not isinstance(u, dict):
             continue
         if "kind" in u and u["kind"] != spec.COMPAT:
-            errs.append(f"upstream {j}: kind must be compat in this collection")
+            errs.append(f"upstream[{j}]: kind must be compat in this collection")
         commit = u.get("merge_commit")
         if isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{7,39}", commit):
-            errs.append(f"upstream {j}: merge_commit must be the full sha, 40 lowercase hex digits")
+            errs.append(f"upstream[{j}]: merge_commit must be the full sha, 40 lowercase hex digits")
         if "subset" in u and u["subset"] is not True:
-            errs.append(f"upstream {j}: subset is written only as subset: true")
+            errs.append(f"upstream[{j}]: subset is written only as subset: true")
         notes = [k for k in spec.SUBSET_NOTES if k in u]
-        errs += [f"upstream {j}: {k} is blank" for k in notes if blank(u[k])]
+        errs += [f"upstream[{j}]: {k} is blank" for k in notes if blank(u[k])]
         if u.get("subset") is True and not notes:
             errs.append(
-                f"upstream {j}: subset: true needs dropped (what the patch leaves out, and why) or variant (how the fix"
+                f"upstream[{j}]: subset: true needs dropped (what the patch leaves out, and why) or variant (how the fix"
                 " differs from upstream's), or both"
             )
         if notes and "subset" not in u:
-            errs.append(f"upstream {j}: {' and '.join(notes)} only go with subset: true")
+            errs.append(f"upstream[{j}]: {' and '.join(notes)} only go with subset: true")
     return errs
 
 
@@ -633,7 +633,7 @@ def _lint_provenance(prov, data):
         return errs + ["provenance.authored_against must be a non-empty list"]
     seen = set()
     for j, a in enumerate(authored):
-        where = f"provenance.authored_against {j}"
+        where = f"provenance.authored_against[{j}]"
         if not isinstance(a, dict):
             errs.append(f"{where}: must be a mapping")
             continue
@@ -686,18 +686,27 @@ def unindexed_sanitizer(target):
 
 
 def _policy_ops(data):
-    """This collection's rules for ops, on top of Galaxy's: compat only, and add_element's position written out. (A
-    compat op touching requirements: Galaxy refuses it without changes_requirements: true, a key this collection doesn't
-    take.)"""
+    """This collection's rules for ops, on top of Galaxy's: compat only, add_element's position written out, and no
+    op touching requirements (Galaxy's rule, read on each op its model takes, is changes_requirements: true, a key this
+    collection doesn't take; this line says what to change instead)."""
     errs = []
     ops = data.get("ops")
     for i, op in enumerate(ops if isinstance(ops, list) else []):
         if not isinstance(op, dict):
             continue
         if "kind" in op and op["kind"] != spec.COMPAT:
-            errs.append(f"op {i}: kind must be compat in this collection")
+            errs.append(f"ops[{i}]: kind must be compat in this collection")
         if isinstance(op.get("add_element"), dict) and "position" not in op["add_element"]:
-            errs.append(f"op {i}: add_element's position is written out (first, last, before:<path> or after:<path>)")
+            errs.append(f"ops[{i}]: add_element's position is written out (first, last, before:<path> or after:<path>)")
+        try:
+            body = G.model.PatchOp.model_validate(op).body
+        except ValueError:
+            continue  # Galaxy's lines say why
+        if G.model.op_touches_requirements(body):
+            errs.append(
+                f"ops[{i}]: compat ops can't touch requirements, requirement or container elements, in a selector or a"
+                " fragment (this collection takes no changes_requirements)"
+            )
     return errs
 
 
@@ -712,13 +721,13 @@ def _policy_checks(data, patch):
     for i, check in enumerate(patch.checks):
         if check.present is not None:
             errs += [
-                f"check {i}: a param's first <sanitizer> is the only one Galaxy reads: write sanitizer[1] (first predicate)"
+                f"checks[{i}]: a param's first <sanitizer> is the only one Galaxy reads: write sanitizer[1] (first predicate)"
                 f" in {field}"
                 for field, value in (("within", check.present.within), ("path", check.present.path))
                 if value and unindexed_sanitizer(value)
             ]
         if placeholder(check.body.reason):
-            errs.append(f"check {i}: reason {PLACEHOLDER}; say what the check guards against")
+            errs.append(f"checks[{i}]: reason {PLACEHOLDER}; say what the check guards against")
     return errs
 
 
@@ -783,10 +792,12 @@ def reason_below_proposal(data, patch=None):
     return None
 
 
-def null_fields(data):
+def null_fields(data, ignored=()):
     """Where a patch file's data writes null (YAML's ~, or a key without a value), as Galaxy writes locations
     (checks[0].present.within): Galaxy reads null in a field it takes as optional as the field left out, where this
-    collection's own tools read the key. provenance, which lint's own rules read, aside."""
+    collection's own tools read the key. provenance (lint's own rules read it) and fixes (free-form to Galaxy) are read
+    at the top only: a null provenance or fixes, not a null inside them. A place Galaxy reports as ignored (an unknown
+    key; ignored: PatchFile.ignored), or one inside it, is left to that line."""
     out = []
 
     def walk(value, where):
@@ -800,9 +811,11 @@ def null_fields(data):
                 walk(v, f"{where}[{i}]")
 
     for k, v in data.items():
-        if k != "provenance":
+        if k in ("provenance", "fixes"):
+            out += [str(k)] if v is None else []
+        else:
             walk(v, str(k))
-    return out
+    return [w for w in out if not any(w == i or w.startswith((f"{i}.", f"{i}[")) for i in ignored)]
 
 
 def policy_problems(data, patch):
@@ -814,7 +827,11 @@ def policy_problems(data, patch):
     if not isinstance(data, dict):
         return []
     # (a file Galaxy refuses for a null says so itself)
-    nulls = [f"{where} is null; leave the key out" for where in null_fields(data)] if patch is not None else []
+    nulls = (
+        [f"{where} is null; leave the key out" for where in null_fields(data, patch.ignored)]
+        if patch is not None
+        else []
+    )
     galaxy_fields = set(G.model.PatchFile.model_fields)
     errs = nulls + [
         f"{k} isn't used in this collection" for k in data if k in galaxy_fields and k not in spec.TOP_LEVEL_ORDER
@@ -824,7 +841,7 @@ def policy_problems(data, patch):
         errs.append(f"kind must be one of {spec.COLLECTION_KINDS} in this collection")
     changes = data.get("galaxy_change")
     errs += [
-        f"galaxy_change {j}: needs exactly one of pr and commit"
+        f"galaxy_change[{j}]: needs exactly one of pr and commit"
         for j, g in enumerate(changes if isinstance(changes, list) else [])
         if isinstance(g, dict) and sum(r in g for r in spec.GALAXY_CHANGE_REFS) != 1
     ]
@@ -961,7 +978,9 @@ def deep_lint(data, contents, record=None):
     When record is a list, each evaluation is appended to it (see lint --report)."""
     errs = []
     paths = []
-    for a in data["provenance"]["authored_against"]:
+    prov = data.get("provenance")
+    authored = prov.get("authored_against") if isinstance(prov, dict) else None
+    for a in authored if isinstance(authored, list) else []:
         kind = a.get("kind")
         where = f"{a['repo']} {a['commit'][:11]} ({a['path']})" + (f" [{kind}]" if kind else "")
         paths.append((a["repo"], a["path"]))
@@ -1191,6 +1210,13 @@ def _repos(pairs):
     return out
 
 
+def print_lines(path, problem):
+    """A problem as lint prints it: <path>: <problem>, each further line of a multi-line one (Galaxy's YAML errors) on a
+    line of its own as <path>:   <line>, so every printed line names the file."""
+    first, *rest = problem.splitlines() or [""]
+    return "\n".join([f"{path}: {first}", *(f"{path}:   {line}" for line in rest)])
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="checker")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1238,7 +1264,7 @@ def main(argv=None):
                 f.write("\n")
         for p, errs in problems.items():
             for e in errs:
-                print(f"{p}: {e}")
+                print(print_lines(p, e))
         print(f"{n} files, {len(problems)} with problems")
         return 1 if problems else 0
     with open(args.patch, "rb") as f:

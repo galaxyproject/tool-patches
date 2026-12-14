@@ -143,10 +143,21 @@ class StaticLintTest(unittest.TestCase):
         self.assertEqual(checker.lint_patch(patch(param_model="same")), ["param_model may only be 'unknown'"])
         # a compat op touching requirements: Galaxy wants changes_requirements: true, which this collection doesn't take
         op = {"replace_text": {"path": ".//requirements/requirement", "old": "1.0", "new": "1.1", "occurrences": 1}}
-        self.assertEqual(checker.lint_patch(patch(ops=[op])), ["changes_requirements must be True for these ops"])
+        self.assertEqual(
+            checker.lint_patch(patch(ops=[op])),
+            [
+                "changes_requirements must be True for these ops",
+                "ops[0]: compat ops can't touch requirements, requirement or container elements, in a selector or a"
+                " fragment (this collection takes no changes_requirements)",
+            ],
+        )
         self.assertEqual(
             checker.lint_patch(patch(ops=[op], changes_requirements=True)),
-            ["changes_requirements isn't used in this collection"],
+            [
+                "changes_requirements isn't used in this collection",
+                "ops[0]: compat ops can't touch requirements, requirement or container elements, in a selector or a"
+                " fragment (this collection takes no changes_requirements)",
+            ],
         )
 
     def test_a_null_is_left_out(self):
@@ -156,6 +167,33 @@ class StaticLintTest(unittest.TestCase):
         data = security(present("validator", pattern=None))
         data["checks"][0]["present"]["within"] = None
         self.assertIn("checks[0].present.within is null; leave the key out", checker.lint_patch(data))
+
+    def test_a_null_provenance_is_refused(self):
+        # Galaxy reads provenance: null as provenance left out; deep lint would have no content to evaluate
+        self.assertEqual(checker.lint_patch(patch() | {"provenance": None}), ["provenance is null; leave the key out"])
+        contents = checker.Contents({}, "/nonexistent")
+        try:
+            self.assertEqual(checker.deep_lint(patch() | {"provenance": None}, contents), [])
+        finally:
+            contents.tmp.cleanup()
+
+    def test_nulls_free_form_and_unknown(self):
+        # fixes is free-form to Galaxy: only a null fixes is a null field; an unknown key's null is Galaxy's ignored line
+        self.assertEqual(checker.lint_patch(patch(fixes={"location": None})), ["fixes isn't used in this collection"])
+        self.assertEqual(
+            checker.lint_patch(patch() | {"fixes": None}),
+            ["fixes is null; leave the key out", "fixes isn't used in this collection"],
+        )
+        self.assertEqual(checker.lint_patch(patch() | {"origin": None}), ["ignored by Galaxy: origin"])
+        self.assertEqual(
+            checker.lint_patch(patch(upstream=[upstream(note=None)])), ["ignored by Galaxy: upstream[0].note"]
+        )
+
+    def test_every_printed_line_names_the_file(self):
+        self.assertEqual(
+            checker.print_lines("p.yml", "duplicate key 'kind'\n  in line 3"),
+            "p.yml: duplicate key 'kind'\np.yml:     in line 3",
+        )
 
     def test_remove_element_is_galaxys(self):
         op = {"remove_element": {"path": "inputs/param/validator", "old": "<validator/>", "occurrences": 1}}
@@ -206,7 +244,7 @@ class StaticLintTest(unittest.TestCase):
             patch(upstream=[upstream(subset=True, dropped="")]),
             "ignored by Galaxy: upstream[0] dropped (dropped: String should have at least 1 character)",
         )
-        self.assertProblem(patch(upstream=[upstream(subset=True, variant=" ")]), "upstream 0: variant is blank")
+        self.assertProblem(patch(upstream=[upstream(subset=True, variant=" ")]), "upstream[0]: variant is blank")
         self.assertProblem(
             patch(upstream=[upstream(subset=True, dropped=["x"])]),
             "ignored by Galaxy: upstream[0] dropped (dropped: Input should be a valid string)",
@@ -221,7 +259,7 @@ class StaticLintTest(unittest.TestCase):
         # Galaxy takes 7 to 40 hex digits; this collection writes the full sha, as provenance does
         self.assertEqual(
             checker.lint_patch(patch(upstream=[upstream(merge_commit=SHA[:11])])),
-            ["upstream 0: merge_commit must be the full sha, 40 lowercase hex digits"],
+            ["upstream[0]: merge_commit must be the full sha, 40 lowercase hex digits"],
         )
         self.assertProblem(patch(upstream=[upstream(merge_commit="xyz")]), "ignored by Galaxy: upstream[0] dropped")
 
@@ -251,7 +289,7 @@ class StaticLintTest(unittest.TestCase):
         ):
             self.assertEqual(
                 checker.lint_patch(patch(galaxy_change=[entry])),
-                ["galaxy_change 0: needs exactly one of pr and commit"],
+                ["galaxy_change[0]: needs exactly one of pr and commit"],
             )
         self.assertProblem(patch(galaxy_change=[{"repo": "galaxy", "pr": 1}]), "ignored by Galaxy: galaxy_change[0]")
 
@@ -287,7 +325,7 @@ class StaticLintTest(unittest.TestCase):
     def test_authored_against_tool_shed_refused(self):
         self.assertProblem(
             patch(provenance={"authored_against": [{"tool_shed": "0123456789ab", "path": "t.xml"}]}),
-            "provenance.authored_against 0: a Tool Shed content isn't used in this collection",
+            "provenance.authored_against[0]: a Tool Shed content isn't used in this collection",
         )
         self.assertProblem(
             patch(provenance={"authored_against": [{"tool_shed": "0123456789ab", "repo": "a/b", "path": "t.xml"}]}),
@@ -352,7 +390,7 @@ class StaticLintTest(unittest.TestCase):
         body = {"parent": "inputs", "new": '<param name="y" type="text"/>', "occurrences": 1}
         self.assertEqual(
             checker.lint_patch(patch(ops=[{"add_element": body}])),
-            ["op 0: add_element's position is written out (first, last, before:<path> or after:<path>)"],
+            ["ops[0]: add_element's position is written out (first, last, before:<path> or after:<path>)"],
         )
 
     def test_authored_against_kind_only_in_mixed_file(self):
@@ -363,7 +401,7 @@ class StaticLintTest(unittest.TestCase):
         self.assertFalse([e for e in errs if "authored_against" in e], errs)
 
     def test_authored_against_kind_values(self):
-        self.assertProblem(mixed([authored(kind="mixed")]), "provenance.authored_against 0: kind must be one of")
+        self.assertProblem(mixed([authored(kind="mixed")]), "provenance.authored_against[0]: kind must be one of")
         self.assertProblem(mixed([authored(kind="python2to3")]), "the file has no python2to3 ops")
 
 
@@ -564,12 +602,14 @@ class ChecksLintTest(unittest.TestCase):
         within = {"within": ".", **guard("command")["absent"]}
         self.assertCheckProblem(security({"absent": within}), "checks[0].absent.within: Extra inputs are not permitted")
         self.assertCheckProblem(security(guard("sanitizer[")), "checks[0].absent: invalid selector 'sanitizer['")
-        self.assertCheckProblem(security(guard("command", reason="TODO")), "check 0: reason is blank or a placeholder")
+        self.assertCheckProblem(
+            security(guard("command", reason="TODO")), "checks[0]: reason is blank or a placeholder"
+        )
 
     def test_present_reads_the_first_sanitizer(self):
         def message(field):
             return (
-                "check 0: a param's first <sanitizer> is the only one Galaxy reads: write sanitizer[1] (first predicate)"
+                "checks[0]: a param's first <sanitizer> is the only one Galaxy reads: write sanitizer[1] (first predicate)"
                 f" in {field}"
             )
 
@@ -780,7 +820,7 @@ class ChecksLintTest(unittest.TestCase):
         for reason in (" ", "TODO"):
             self.assertEqual(
                 self.check_problems(security(check(reason=reason))),
-                ["check 0: reason is blank or a placeholder (TODO); say what the check guards against"],
+                ["checks[0]: reason is blank or a placeholder (TODO); say what the check guards against"],
             )
         self.assertCheckProblem(
             security(check(reason="")), "checks[0].absent.reason: String should have at least 1 character"
@@ -1200,12 +1240,12 @@ class LayoutTest(unittest.TestCase):
     def test_entry_order_reported(self):
         text = patch_yaml.dump(patch(upstream=[upstream(merge_state="applied")]))
         swapped = text.replace("  merge_state: applied\n", "").replace("  pr: 7\n", "  merge_state: applied\n  pr: 7\n")
-        self.assertTrue(any("upstream 0: keys" in e for e in patch_yaml.layout_problems(swapped)))
+        self.assertTrue(any("upstream[0]: keys" in e for e in patch_yaml.layout_problems(swapped)))
         text = patch_yaml.dump(patch(upstream=[upstream(kind="compat")]))
         self.assertIn("- kind: compat\n  repo: example/tools\n", text)
         self.assertEqual(patch_yaml.layout_problems(text), [])
         swapped = text.replace("- kind: compat\n  repo: example/tools\n", "- repo: example/tools\n  kind: compat\n")
-        self.assertTrue(any("upstream 0: keys" in e for e in patch_yaml.layout_problems(swapped)))
+        self.assertTrue(any("upstream[0]: keys" in e for e in patch_yaml.layout_problems(swapped)))
         text = patch_yaml.dump(patch())
         block = (
             f"provenance:\n  authored_against:\n  - repo: example/tools\n    commit: {SHA}\n    path: tools/t/t.xml\n"
@@ -1216,7 +1256,7 @@ class LayoutTest(unittest.TestCase):
             f"provenance:\n  authored_against:\n  - repo: example/tools\n    path: tools/t/t.xml\n    commit: {SHA}\n",
         )
         self.assertEqual(checker.yaml.safe_load(swapped), checker.yaml.safe_load(text))
-        self.assertTrue(any("authored_against 0: keys" in e for e in patch_yaml.layout_problems(swapped)))
+        self.assertTrue(any("authored_against[0]: keys" in e for e in patch_yaml.layout_problems(swapped)))
 
     def test_checks_layout(self):
         reason = "The input's element identifier reaches the shell unsanitized in every output it names. " * 3
@@ -1237,7 +1277,8 @@ class LayoutTest(unittest.TestCase):
         )
         self.assertEqual(checker.yaml.safe_load(swapped), data)
         self.assertEqual(
-            patch_yaml.layout_problems(swapped), ["check 0: keys must be in the order ['path', 'pattern', 'reason']"]
+            patch_yaml.layout_problems(swapped),
+            ["checks[0].absent: keys must be in the order ['path', 'pattern', 'reason']"],
         )
         moved = text.replace(block, "provenance:\n").replace("ops:\n", block.replace("provenance:\n", "ops:\n"))
         self.assertEqual(checker.yaml.safe_load(moved), data)
@@ -1272,7 +1313,9 @@ class LayoutTest(unittest.TestCase):
             f"    reason: {reason}\n    path: options[@sanitize]\n",
         )
         self.assertEqual(checker.yaml.safe_load(swapped), data)
-        self.assertEqual(patch_yaml.layout_problems(swapped), ["check 0: keys must be in the order ['path', 'reason']"])
+        self.assertEqual(
+            patch_yaml.layout_problems(swapped), ["checks[0].absent: keys must be in the order ['path', 'reason']"]
+        )
 
     def test_present_check_layout(self):
         body = {"reason": "The sample name has no validator.", "path": "validator", "within": ".//param[@type='text']"}
@@ -1291,7 +1334,8 @@ class LayoutTest(unittest.TestCase):
         )
         self.assertEqual(checker.yaml.safe_load(swapped), data)
         self.assertEqual(
-            patch_yaml.layout_problems(swapped), ["check 0: keys must be in the order ['within', 'path', 'reason']"]
+            patch_yaml.layout_problems(swapped),
+            ["checks[0].present: keys must be in the order ['within', 'path', 'reason']"],
         )
 
 

@@ -137,9 +137,17 @@ def scalar_nodes(node, path=()):
             yield from scalar_nodes(v, (*path, k.value))
     elif isinstance(node, yaml.SequenceNode):
         for i, v in enumerate(node.value):
-            yield from scalar_nodes(v, (*path, str(i)))
+            yield from scalar_nodes(v, (*path, i))
     elif isinstance(node, yaml.ScalarNode):
         yield path, node
+
+
+def where(path):
+    """A value's place in the file as Galaxy writes locations: ops[0].replace_text.new."""
+    out = ""
+    for part in path:
+        out += f"[{part}]" if isinstance(part, int) else (f".{part}" if out else str(part))
+    return out
 
 
 def _order_problems(node, order, what):
@@ -159,24 +167,25 @@ def layout_problems(text):
     for k, v in node.value:
         if k.value == "upstream" and isinstance(v, yaml.SequenceNode):
             for j, entry in enumerate(v.value):
-                errs += _order_problems(entry, spec.UPSTREAM_ORDER, f"upstream {j}: keys")
+                errs += _order_problems(entry, spec.UPSTREAM_ORDER, f"upstream[{j}]: keys")
         if k.value == "checks" and isinstance(v, yaml.SequenceNode):
             for j, entry in enumerate(v.value):
-                for _, body in entry.value if isinstance(entry, yaml.MappingNode) else ():
-                    errs += _order_problems(body, spec.CHECK_ORDER, f"check {j}: keys")
+                for ck, body in entry.value if isinstance(entry, yaml.MappingNode) else ():
+                    errs += _order_problems(body, spec.CHECK_ORDER, f"checks[{j}].{ck.value}: keys")
         if k.value == "provenance" and isinstance(v, yaml.MappingNode):
             errs += _order_problems(v, spec.PROVENANCE_ORDER, "provenance: keys")
             for pk, pv in v.value:
                 if pk.value == "authored_against" and isinstance(pv, yaml.SequenceNode):
                     for j, entry in enumerate(pv.value):
-                        errs += _order_problems(entry, spec.AUTHORED_ORDER, f"provenance.authored_against {j}: keys")
+                        errs += _order_problems(entry, spec.AUTHORED_ORDER, f"provenance.authored_against[{j}]: keys")
     for path, n in scalar_nodes(node):
         if n.tag != STR_TAG or "\n" not in n.value:
             continue
-        where = ".".join(path)
         if multi_line_style(n.value) == "|":
             if n.style != "|":
-                errs.append(f"{where}: a multi-line value must be a literal block (|)")
+                errs.append(f"{where(path)}: a multi-line value must be a literal block (|)")
         elif n.style != '"' or n.end_mark.line - n.start_mark.line != n.value[:-1].count("\n"):
-            errs.append(f"{where}: a multi-line value a block can't hold must be double-quoted, one line per line")
+            errs.append(
+                f"{where(path)}: a multi-line value a block can't hold must be double-quoted, one line per line"
+            )
     return errs
