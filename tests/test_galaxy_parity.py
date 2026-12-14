@@ -705,14 +705,20 @@ def combined_state(states):
     return next((s for s in (G.engine.MISMATCH, G.engine.APPLIED) if s in states), G.engine.ALREADY_APPLIED)
 
 
-def mismatch_dict(result, indexes):
-    """A unit's mismatch (Galaxy's UnitMismatch) as lint reports one: reason, the op numbered in the file, counts."""
+def mismatch_dict(result, indexes, kind=None, units=()):
+    """A unit's mismatch (Galaxy's UnitMismatch) as lint reports one: reason, the op numbered in the file, counts; for
+    undoes_earlier_unit the unit's kind and the earlier unit's kind and op, numbered in the file (units: galaxy_evaluate's
+    units). Not the op that undid it, which Galaxy doesn't name (lint's comes from engine.undoing_op: compare_ops leaves
+    it out)."""
     mismatch = result.mismatch if result is not None else None
     if mismatch is None:
         return None
     out = {"reason": str(mismatch.reason)}
     if mismatch.op_index is not None:
         out["op"] = indexes[mismatch.op_index]
+    if mismatch.reason == G.MismatchReason.UNDOES_EARLIER_UNIT:
+        earlier = next(u[5] for u in units if u[0] == mismatch.earlier_unit)
+        out.update(unit=kind, earlier_unit=str(mismatch.earlier_unit), earlier_op=earlier[mismatch.earlier_op_index])
     if mismatch.matched_before is not None:
         out.update(matched_before=mismatch.matched_before, matched_after=mismatch.matched_after)
     return out
@@ -802,8 +808,15 @@ def compare_ops(report, corpus):
         # each unit: the file ops it evaluated, and its mismatch (reason, op numbered in the file, counts)
         for unit_kind, state, _, unit_result, _, indexes in units:
             mine = r["kinds"].get(unit_kind, {})
-            theirs_unit = {"state": state, "ops": indexes, "mismatch": mismatch_dict(unit_result, indexes)}
-            ours_unit = {"state": mine.get("state"), "ops": mine.get("ops"), "mismatch": mine.get("mismatch")}
+            theirs_unit = {
+                "state": state,
+                "ops": indexes,
+                "mismatch": mismatch_dict(unit_result, indexes, unit_kind, units),
+            }
+            ours_mismatch = mine.get("mismatch")
+            if ours_mismatch and ours_mismatch["reason"] == str(G.MismatchReason.UNDOES_EARLIER_UNIT):
+                ours_mismatch = {k: v for k, v in ours_mismatch.items() if k != "op"}
+            ours_unit = {"state": mine.get("state"), "ops": mine.get("ops"), "mismatch": ours_mismatch}
             sig = None
             if ours_unit != theirs_unit:
                 differs = ", ".join(k for k in ours_unit if ours_unit[k] != theirs_unit[k])
@@ -876,7 +889,7 @@ def compare_collection(report):
         G.collection.log.removeHandler(handler)
     for path in checker.iter_patch_files(ROOT):
         rel = os.path.relpath(path, ROOT)
-        key = checker.key_for_path(path, ROOT)
+        key = checker.key_info(path, ROOT).key
         sig = None
         if key is None or collection.version_file(key) != rel:
             sig = "lint's key isn't Galaxy's"

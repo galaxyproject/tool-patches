@@ -916,21 +916,36 @@ class CollectionLintTest(unittest.TestCase):
         )
 
     def test_key_reasons(self):
+        # Galaxy's reason (key_info_for_path), in lint's words
         for rel, why in (
-            ("patches/a/b/c/d/e/f.yml", "it isn't patches/<owner>/<repo>/<tool_id>/<version>.yml or"),
+            ("patches/a/b/t.yml", "it isn't patches/<owner>/<repo>/<tool_id>/<version>.yml or"),
+            ("patches/a/b/t/1.0/@0123456789ab.yml/x.yml", "it isn't patches/<owner>/<repo>/<tool_id>/<version>.yml or"),
+            # a directory in a version's directory of overrides, which the walk refuses as an override's name
+            ("patches/a/b/c/d/e/f.yml", "'e' is in a version's directory of overrides: an override, @<changeset>.yml,"),
             ("patches/_local/__SET_METADATA__/1.0.yml", "no keys for Galaxy-bundled tools"),
             ("patches/_local/CONVERTER_x/1.0.yml", "no keys for Galaxy-bundled tools"),
+            (
+                "patches/_local/t/1.0/@0123456789ab.yml",
+                "'1.0' is a directory of overrides of a _local tool: an override,",
+            ),
             ("patches/_lost_and_found/t/1.0.yml", "Galaxy never reads patches/_lost_and_found/"),
             ("patches/a/.b/t/1.0.yml", "'.b' isn't a key segment"),
-            ("patches/a/b/t/1.0/x.yml", "an override, @<changeset>.yml"),
+            (
+                "patches/a/b/t/1.0/x.yml",
+                "'x.yml' is in a version's directory of overrides: an override, @<changeset>.yml",
+            ),
             ("patches/a/b/t/1.0.exclusions.yml", "an exclusions file"),
+            ("patches/a/b/t/1.0.txt", "'1.0.txt' isn't a patch file"),
             ("patches/a/b/t/.v/@0123456789ab.yml", "'.v' isn't a key segment"),
             ("patches/a/b/t/.x.yml", "'.x' isn't a key segment"),
+            ("other/a/b/t/1.0.yml", "it isn't under patches/"),
         ):
-            self.assertIsNone(galaxy_patches.key_for_path(rel), rel)
-            [problem] = checker.lint_key(None, rel)
+            info = galaxy_patches.key_info_for_path(rel)
+            self.assertIsNone(info.key, rel)
+            [problem] = checker.lint_key(info)
             self.assertTrue(problem.startswith(f"path is not a key Galaxy reads: {why}"), problem)
-        self.assertEqual(checker.lint_key(("_local", "t", "1.0"), "patches/_local/t/1.0.yml"), [])
+        self.assertEqual(checker.lint_key(galaxy_patches.key_info_for_path("patches/_local/t/1.0.yml")), [])
+        self.assertEqual(checker.lint_key(galaxy_patches.key_info_for_path("patches/a/b/t/1.0/@0123456789ab.yml")), [])
 
     def collection_problems(self, text):
         with tempfile.TemporaryDirectory() as root:
@@ -1259,6 +1274,12 @@ class EvaluateFileTest(unittest.TestCase):
                     "ops": [1],
                     "op_states": ["pre"],
                     "mismatch": {"reason": "not_idempotent", "op": 1},
+                    # every rule the unit breaks (Galaxy's every_rule), its mismatch first
+                    "mismatches": [
+                        {"reason": "not_idempotent", "op": 1},
+                        {"reason": "selector_count_changed", "op": 1, "matched_before": 1, "matched_after": 0},
+                        {"reason": "parameter_model_changed"},
+                    ],
                 },
                 "compat": {"state": "applied", "ops": [0], "op_states": ["pre"]},
             },
@@ -1285,8 +1306,68 @@ class EvaluateFileTest(unittest.TestCase):
                 self.assertEqual((r["state"], r["mismatch"]), ("mismatch", {"reason": "script_guard"}), kind)
             self.assertEqual(
                 r["kinds"]["compat"],
-                {"state": "mismatch", "ops": [1], "op_states": [], "mismatch": {"reason": "script_guard"}},
+                {
+                    "state": "mismatch",
+                    "ops": [1],
+                    "op_states": [],
+                    "mismatch": {"reason": "script_guard"},
+                    "mismatches": [{"reason": "script_guard"}],
+                },
             )
+
+    # a security op that rewrites echo, and a compat op that takes the rewrite out again
+    REWRITE_OP = {"replace_text": {"path": "command", "old": "echo", "new": "printf --", "occurrences": 1}}
+    UNDO_OP = {"replace_text": {"path": "command", "old": "printf --", "new": "echo", "occurrences": 1}}
+
+    def test_a_later_unit_that_undoes_an_earlier_one_is_a_mismatch(self):
+        # Galaxy refuses the compat unit: the security op no longer reads as applied once it ran. The message names both
+        # ops in the file, the compat op that undid it (the second of its unit's ops) and the security op
+        keep = {"replace_text": {"path": "command", "old": "> out.txt", "new": ">out.txt", "occurrences": 1}}
+        ops = [
+            dict(kind="security", **self.REWRITE_OP),
+            dict(kind="compat", **keep),
+            dict(kind="compat", **self.UNDO_OP),
+        ]
+        r, problem = self.evaluate(patch(kind="mixed", ops=ops))
+        undone = {
+            "reason": "undoes_earlier_unit",
+            "op": 2,
+            "unit": "compat",
+            "earlier_unit": "security",
+            "earlier_op": 0,
+        }
+        self.assertEqual((r["state"], r["mismatch"]), ("mismatch", undone))
+        self.assertEqual({k: v["state"] for k, v in r["kinds"].items()}, {"security": "applied", "compat": "mismatch"})
+        self.assertEqual(r["kinds"]["compat"]["mismatches"], [undone])
+        self.assertEqual(
+            problem, "here: op 2 (compat) undoes op 0 (security): op 0 doesn't read as applied after patching"
+        )
+        self.assertEqual(r["_patched"].findtext("command"), "printf -- '$sample_name' > out.txt")
+        r, problem = self.evaluate(patch(kind="mixed", ops=ops), kind="security")
+        self.assertEqual((r["state"], problem), ("applied", None))
+
+    def test_a_later_unit_that_changes_an_earlier_ops_selector_count_is_a_mismatch(self):
+        # the security op still reads as applied, but its selector matches two parameters once the compat op added one
+        add = {"add_element": {"parent": "inputs", "new": '<param name="other" type="text"/>', "occurrences": 1}}
+        ops = [dict(kind="security", **V_OP), dict(kind="compat", **add)]
+        r, problem = self.evaluate(patch(kind="mixed", ops=ops))
+        self.assertEqual(
+            r["mismatch"],
+            {
+                "reason": "undoes_earlier_unit",
+                "op": 1,
+                "unit": "compat",
+                "earlier_unit": "security",
+                "earlier_op": 0,
+                "matched_before": 1,
+                "matched_after": 2,
+            },
+        )
+        self.assertEqual(
+            problem,
+            "here: op 1 (compat) undoes op 0 (security): op 0 matches a different node count after patching"
+            " (1 before, 2 after)",
+        )
 
 
 class CheckCommandTest(unittest.TestCase):
@@ -1350,6 +1431,18 @@ class CheckCommandTest(unittest.TestCase):
             code, out, err, written = self.run_cli(cmd, patch(ops=[integer]), tool=V_TOOL)
             self.assertEqual((code, out["mismatch"], written), (3, {"reason": "parameter_model_changed"}, False))
             self.assertIn("parameter model changed after patching", err)
+        # a later unit that undoes an earlier one (a mixed file, which this collection's lint refuses, so exit_code alone)
+        undone = {
+            "reason": "undoes_earlier_unit",
+            "op": 1,
+            "unit": "compat",
+            "earlier_unit": "security",
+            "earlier_op": 0,
+        }
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.assertEqual(checker.exit_code("check", {"state": "mismatch", "mismatch": undone}, None), 3)
+        self.assertIn("op 1 (compat) undoes op 0 (security)", stderr.getvalue())
 
     def test_a_missing_macro_file_exits_4(self):
         tool = TOOL.replace("<command>", "<macros><import>../macros/shared.xml</import></macros><command>")
