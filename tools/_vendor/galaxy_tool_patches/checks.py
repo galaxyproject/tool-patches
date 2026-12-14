@@ -11,6 +11,7 @@ import logging
 import threading
 from dataclasses import dataclass
 from typing import (
+    cast,
     Iterator,
     List,
     Match,
@@ -113,6 +114,11 @@ class CheckHit:
 
     # the element's path in its tree, as lxml's ``getpath`` writes it (``/tool/inputs/param[2]/validator``)
     path: str
+    # the element's tag, as lxml gives it (``{uri}name`` for a namespaced one)
+    tag: str
+    # the element's attributes as (name, value) pairs, in document order (names as lxml gives them); a tuple, so a
+    # hit hashes
+    attributes: Tuple[Tuple[str, str], ...]
     # up to CHECK_HIT_TEXT_LENGTH characters of the element's own text, from shortly before the match
     text: str
     # what the check's pattern matched in the element's text; None for a check without a pattern
@@ -133,9 +139,9 @@ class CheckEvaluation:
 
     passed: bool
     # every element that decides the outcome (see CheckHit), in document order; per within element for within
-    hits: List[CheckHit]
+    hits: Tuple[CheckHit, ...]
     # present checks with within: the paths of the within elements without a hit, which make the check fail
-    unmatched_within: List[str]
+    unmatched_within: Tuple[str, ...]
 
 
 def _element_path(element: etree._Element) -> str:
@@ -155,6 +161,9 @@ def _hit(counted: _Counted, within: Optional[str] = None) -> CheckHit:
     element, match = counted
     return CheckHit(
         path=_element_path(element),
+        tag=element.tag,
+        # lxml reads names and values as str on Python 3
+        attributes=cast(Tuple[Tuple[str, str], ...], tuple(element.attrib.items())),
         text=_snippet(_text(element), match),
         match=match.group(0) if match is not None else None,
         span=match.span() if match is not None else None,
@@ -170,20 +179,20 @@ def evaluate_check(root: etree._Element, check: PatchCheck) -> CheckEvaluation:
     """
     body = check.body
     if isinstance(body, AbsentCheck):
-        hits = [_hit(counted) for counted in _absent_hits(root, body)]
-        return CheckEvaluation(passed=not hits, hits=hits, unmatched_within=[])
+        hits = tuple(_hit(counted) for counted in _absent_hits(root, body))
+        return CheckEvaluation(passed=not hits, hits=hits, unmatched_within=())
     if body.within is None:
-        hits = [_hit(counted) for counted in _present_hits(root, body)]
-        return CheckEvaluation(passed=bool(hits), hits=hits, unmatched_within=[])
-    hits = []
+        hits = tuple(_hit(counted) for counted in _present_hits(root, body))
+        return CheckEvaluation(passed=bool(hits), hits=hits, unmatched_within=())
+    within_hits: List[CheckHit] = []
     unmatched: List[str] = []
     for site in find(root, body.within):
         site_path = _element_path(site)
         site_hits = [_hit(counted, within=site_path) for counted in _present_hits(site, body)]
         if not site_hits:
             unmatched.append(site_path)
-        hits.extend(site_hits)
-    return CheckEvaluation(passed=not unmatched, hits=hits, unmatched_within=unmatched)
+        within_hits.extend(site_hits)
+    return CheckEvaluation(passed=not unmatched, hits=tuple(within_hits), unmatched_within=tuple(unmatched))
 
 
 def _passes_on_tool(root: etree._Element, check: PatchCheck) -> bool:

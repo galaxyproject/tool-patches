@@ -6,13 +6,15 @@ from dataclasses import (
     dataclass,
     field,
 )
-from enum import Enum
 from typing import (
     Any,
+    Callable,
     cast,
     Final,
+    Iterator,
     List,
     Literal,
+    NamedTuple,
     Optional,
     Sequence,
     Tuple,
@@ -28,6 +30,7 @@ from galaxy.tool_util.parser.xml import (
 )
 from galaxy.util import ElementTree
 from .model import (
+    _StrEnum,
     AddElement,
     CHANGE_KINDS,
     ChangeKind,
@@ -214,12 +217,87 @@ def apply_op(root: etree._Element, body: OpBody) -> None:
         assert_never(body)
 
 
+def _apply_if_pre(root: etree._Element, body: OpBody) -> Classification:
+    """Classify one op on ``root`` and, when it classifies as PRE, apply it in place: the classification."""
+    classification = classify(root, body)
+    if classification == PRE:
+        apply_op(root, body)
+    return classification
+
+
 def selector_counts(root: etree._Element, bodies: Sequence[OpBody]) -> List[int]:
     return [len(find(root, body.selector)) for body in bodies]
 
 
+def _element_path(element: etree._Element) -> str:
+    return element.getroottree().getpath(element)
+
+
+@dataclass(frozen=True)
+class OpApplication:
+    """One op as :func:`classify_and_apply` met it."""
+
+    # its classification on the tree the ops before it left
+    classification: Classification
+    # the elements its selector matched there, by their paths in that tree as lxml's getpath writes them
+    # (/tool/inputs/param[2]), in document order
+    matched: Tuple[str, ...]
+    # how many elements its selector matched once it applied; None when it didn't apply
+    matched_after: Optional[int] = None
+
+    @property
+    def applied(self) -> bool:
+        """Whether the op applied: it classified as pre."""
+        return self.classification == PRE
+
+
+@dataclass(frozen=True)
+class OpsApplication:
+    """What :func:`classify_and_apply` made of a sequence of ops."""
+
+    # the tool once every op that classified as pre applied; a copy of the tree given, even when no op applied
+    tree: ElementTree
+    # each op, in the order given
+    ops: Tuple[OpApplication, ...]
+
+
+def classify_and_apply(tree: ElementTree, bodies: Sequence[OpBody]) -> OpsApplication:
+    """Classify each op in turn and apply the ones that classify as pre, without the unit rules.
+
+    Each op is classified on the tree the ops before it left, and applied there when it classifies as pre, with the
+    code a unit applies its ops with (:func:`evaluate_unit`); an op that classifies as post or neither is passed
+    over. Nothing is refused: the patched tree comes back even when an op didn't apply, isn't idempotent, changed
+    what a selector matches, undid an earlier op or changed the parameter model, so there are no mismatch states.
+    For tools that draft ops and want the tree they give; :func:`evaluate_unit` and :func:`evaluate_ops` say whether
+    Galaxy would take them.
+
+    ``tree`` is never changed. Pass a :class:`PatchOp`'s ``body``.
+    """
+    work = copy.deepcopy(tree)
+    root = work.getroot()
+    applications = []
+    for body in bodies:
+        matched = tuple(_element_path(e) for e in find(root, body.selector))
+        classification = _apply_if_pre(root, body)
+        after = len(find(root, body.selector)) if classification == PRE else None
+        applications.append(OpApplication(classification, matched, after))
+    return OpsApplication(work, tuple(applications))
+
+
+# What the tool form shows, not what a parameter accepts: a parameter's or an option's help and label.
+_DISPLAY_KEYS = frozenset({"help", "label"})
+
+
+def _without_display_text(model: Any) -> Any:
+    if isinstance(model, dict):
+        return {key: _without_display_text(value) for key, value in model.items() if key not in _DISPLAY_KEYS}
+    if isinstance(model, list):
+        return [_without_display_text(value) for value in model]
+    return model
+
+
 def _parameter_model(tree: ElementTree) -> Any:
-    """Parameter model with validators and sanitizers stripped."""
+    """Parameter model with validators, sanitizers, help and labels stripped."""
     root = copy.deepcopy(tree.getroot())
     for el in list(root.iter("validator", "sanitizer")):
         parent = el.getparent()
@@ -229,7 +307,7 @@ def _parameter_model(tree: ElementTree) -> Any:
         if "sanitize" in el.attrib:
             del el.attrib["sanitize"]
     source = XmlToolSource(cast(ElementTree, etree.ElementTree(root)))
-    return input_models_for_tool_source(source).model_dump(mode="json")
+    return _without_display_text(input_models_for_tool_source(source).model_dump(mode="json"))
 
 
 def _same_model(before: Any, after: Any) -> bool:
@@ -250,17 +328,6 @@ def _model_source(tree: ElementTree) -> Tuple[Optional[str], Optional[bytes]]:
     return root.get("profile"), etree.tostring(inputs, with_tail=False) if inputs is not None else None
 
 
-class _StrEnum(str, Enum):
-    """A string enum whose members print as their value under ``str()`` and ``format()``, as ``enum.StrEnum`` does
-    from Python 3.11, so the result enums print the same on every Python."""
-
-    def __str__(self) -> str:
-        return str(self.value)
-
-    def __format__(self, format_spec: str) -> str:
-        return format(str(self.value), format_spec)
-
-
 class ParameterModelComparison(_StrEnum):
     """How a patched tool's parameter model compares with the unpatched tool's (:func:`compare_parameter_models`)."""
 
@@ -273,8 +340,8 @@ class ParameterModelComparison(_StrEnum):
 def compare_parameter_models(before: ElementTree, after: ElementTree) -> ParameterModelComparison:
     """Compare the parameter models of the unpatched tool ``before`` and the patched tool ``after`` as Galaxy does.
 
-    The models leave out validators and sanitizers (and ``<options sanitize>``), and options unknown before (such
-    as ``from_file`` ones) may be filled in after. A tool whose profile and ``<inputs>`` are unchanged has the same
+    The models leave out validators and sanitizers (and ``<options sanitize>``), and help and labels (of parameters,
+    sections and options), and options unknown before (such as ``from_file`` ones) may be filled in after. A tool whose profile and ``<inputs>`` are unchanged has the same
     model, without building either; otherwise both are built: ``unknown`` when the unpatched one can't be built,
     ``changed`` when only the patched one can't.
     """
@@ -316,40 +383,74 @@ class MismatchReason(_StrEnum):
     PARAMETER_MODEL_CHANGED = "parameter_model_changed"
     # the installed script the file's script_sha256 names can't be confirmed (every unit of the file mismatches)
     SCRIPT_GUARD = "script_guard"
+    # once the unit applied, an op of an earlier unit of the file no longer reads as applied (its change was taken
+    # out or altered, or its new text was copied elsewhere), or its selector matches another number of elements than
+    # when that unit's change was first in the tool
+    UNDOES_EARLIER_UNIT = "undoes_earlier_unit"
 
 
 @dataclass(frozen=True)
 class UnitMismatch:
-    """Why a unit is a mismatch, as data: :class:`UnitResult` ``detail`` says the same in words."""
+    """Why a unit is a mismatch, as data: :class:`UnitResult` ``detail`` says the same in words.
+
+    ``op_index`` only ever names an op of the unit that mismatched, so ``UnitEvaluation.ops[op_index]`` is that op's
+    index in the file's ops. undoes_earlier_unit is about an op of another unit: ``earlier_unit`` and
+    ``earlier_op_index`` name it, and ``op_index`` is None.
+    """
 
     reason: MismatchReason
-    # the op it is about, as an index into the unit's ops; None when it is about the unit as a whole
+    # the op of this unit it is about, as an index into the unit's ops (op_does_not_apply, no_longer_applies,
+    # not_idempotent, selector_count_changed); None when it is about the unit as a whole (parameter_model_changed,
+    # script_guard, undoes_earlier_unit)
     op_index: Optional[int] = None
-    # op_does_not_apply: each op's classification on the unpatched tool, in the unit's order
+    # op_does_not_apply: each op's classification on the unpatched tool, in the unit's order.
+    # undoes_earlier_unit: each op of the earlier unit classified on the tree this unit would leave
     classifications: Tuple[Classification, ...] = ()
-    # selector_count_changed: the elements the op's selector matched before and after the unit applied
+    # selector_count_changed: the elements the op's selector matched before and after the unit applied.
+    # undoes_earlier_unit, when the earlier op still reads as applied: what its selector matched when the earlier
+    # unit's change was first in the tool, and on the tree this unit would leave
     matched_before: Optional[int] = None
     matched_after: Optional[int] = None
+    # undoes_earlier_unit: the earlier unit's name; in a patch file, its kind (python2to3, security or compat),
+    # which names one unit of the file (FileEvaluation.units)
+    earlier_unit: Optional[str] = None
+    # undoes_earlier_unit: the earlier op this unit doesn't leave in place, as an index into the ops of the unit
+    # ``earlier_unit`` names
+    earlier_op_index: Optional[int] = None
 
     @property
     def classification(self) -> Optional[Classification]:
-        """op_does_not_apply: the classification of the op ``op_index`` names; None otherwise."""
-        if self.op_index is None or not self.classifications:
+        """op_does_not_apply: the classification of the op ``op_index`` names; undoes_earlier_unit: that of the
+        earlier op ``earlier_op_index`` names, on the tree this unit would leave; None otherwise."""
+        index = self.earlier_op_index if self.reason is MismatchReason.UNDOES_EARLIER_UNIT else self.op_index
+        if index is None or not self.classifications:
             return None
-        return self.classifications[self.op_index]
+        return self.classifications[index]
 
 
-@dataclass
+@dataclass(frozen=True)
 class UnitResult:
-    """The outcome of one unit of ops on a tool (:func:`evaluate_unit`)."""
+    """The outcome of one unit of ops on a tool (:func:`evaluate_unit`).
+
+    Frozen, like the other result types; it hashes (``tree`` by identity), so a :class:`UnitEvaluation` holding it
+    does too. ``tree`` itself is an lxml tree and can still be changed: copy it before changing it.
+    """
 
     state: UnitStateName
     # the patched tree, when the unit applied
     tree: Optional[ElementTree] = None
     # a mismatch, in words (as logged and shown in patch states)
     detail: Optional[str] = None
-    # a mismatch, as data
+    # a mismatch, as data: the first rule the unit breaks, which ``detail`` describes
     mismatch: Optional[UnitMismatch] = None
+    # how the unit changes the tool's parameter model (compare_parameter_models on the tree the unit was evaluated on
+    # and the tree it leaves): same or unknown when the unit applied, changed for a parameter_model_changed mismatch;
+    # None when the comparison didn't run (already applied, the unit's ops didn't all apply, or another rule made the
+    # unit a mismatch first and evaluate_unit wasn't asked for every rule)
+    parameter_model: Optional[ParameterModelComparison] = None
+    # a mismatch: every rule the unit breaks, in the order they are checked, ``mismatch`` first. Only ``mismatch``
+    # unless evaluate_unit was asked for every rule (evaluate_patch_file asks by default)
+    mismatches: Tuple[UnitMismatch, ...] = ()
 
 
 def _misfit(classes: Sequence[Classification]) -> int:
@@ -361,54 +462,124 @@ def _misfit(classes: Sequence[Classification]) -> int:
     return next(i for i, c in enumerate(classes) if c != PRE)
 
 
-def evaluate_unit(tree: ElementTree, bodies: Sequence[OpBody]) -> UnitResult:
-    """Evaluate one atomic unit of ops; the input tree is never mutated."""
+class EarlierUnit(NamedTuple):
+    """A unit of the same file whose change is in the tree (applied or already applied) when a later unit runs."""
+
+    name: str
+    bodies: Tuple[OpBody, ...]
+    # what each op's selector matched in the tree that first held the unit's change
+    counts: Tuple[int, ...]
+
+
+def earlier_unit(name: str, tree: ElementTree, bodies: Sequence[OpBody]) -> EarlierUnit:
+    """Record a unit whose change ``tree`` holds, for :func:`evaluate_unit` to check later units against."""
+    return EarlierUnit(name, tuple(bodies), tuple(selector_counts(tree.getroot(), bodies)))
+
+
+def _undone(root: etree._Element, earlier: Sequence[EarlierUnit]) -> Iterator[UnitMismatch]:
+    """The earlier ops whose change ``root`` no longer holds, in order: each must still classify as POST, and its
+    selector must match what it matched when its unit's change was first in the tree."""
+    for unit in earlier:
+        classes: Optional[Tuple[Classification, ...]] = None
+        for i, body in enumerate(unit.bodies):
+            classification = classify(root, body)
+            count = len(find(root, body.selector)) if classification == POST else None
+            if classification == POST and count == unit.counts[i]:
+                continue
+            if classes is None:
+                classes = tuple(classify(root, b) for b in unit.bodies)
+            yield UnitMismatch(
+                MismatchReason.UNDOES_EARLIER_UNIT,
+                classifications=classes,
+                matched_before=unit.counts[i] if count is not None else None,
+                matched_after=count,
+                earlier_unit=unit.name,
+                earlier_op_index=i,
+            )
+
+
+def _undone_text(mismatch: UnitMismatch) -> str:
+    prefix = f"undoes the earlier {mismatch.earlier_unit} unit's op {mismatch.earlier_op_index}"
+    if mismatch.matched_after is None:
+        return f"{prefix}: {mismatch.classification}"
+    return f"{prefix}: selector matched {mismatch.matched_before} elements before and {mismatch.matched_after} after"
+
+
+def evaluate_unit(
+    tree: ElementTree, bodies: Sequence[OpBody], earlier: Sequence[EarlierUnit] = (), *, every_rule: bool = False
+) -> UnitResult:
+    """Evaluate one atomic unit of ops; the input tree is never mutated.
+
+    ``earlier`` are the file's units whose change ``tree`` holds; a unit mismatches when, once applied, one of their
+    ops no longer classifies as POST or its selector matches a different number of elements than when its unit's
+    change was first in the tree.
+
+    The rules are checked in turn, and the first one broken decides the unit (its ``detail`` and ``mismatch``). With
+    ``every_rule``, the rest are checked too and ``mismatches`` lists every rule broken: each op that isn't
+    idempotent, each selector count that changed, each earlier op undone, and the parameter model. A unit whose ops
+    don't all apply (op_does_not_apply, no_longer_applies) has no patched tree to check those on, so that mismatch
+    stands alone either way.
+    """
     root = tree.getroot()
     classes = [classify(root, body) for body in bodies]
     if all(c == POST for c in classes):
         return UnitResult(ALREADY_APPLIED)
     if any(c != PRE for c in classes):
-        return UnitResult(
-            MISMATCH,
-            detail=", ".join(f"op {i}: {c}" for i, c in enumerate(classes)),
-            mismatch=UnitMismatch(
-                MismatchReason.OP_DOES_NOT_APPLY, op_index=_misfit(classes), classifications=tuple(classes)
-            ),
+        misfit = UnitMismatch(
+            MismatchReason.OP_DOES_NOT_APPLY, op_index=_misfit(classes), classifications=tuple(classes)
         )
+        detail = ", ".join(f"op {i}: {c}" for i, c in enumerate(classes))
+        return UnitResult(MISMATCH, detail=detail, mismatch=misfit, mismatches=(misfit,))
     work = copy.deepcopy(tree)
     work_root = work.getroot()
     for i, body in enumerate(bodies):
-        if classify(work_root, body) != PRE:
-            return UnitResult(
-                MISMATCH,
-                detail=f"op {i} no longer applies after the earlier ops",
-                mismatch=UnitMismatch(MismatchReason.NO_LONGER_APPLIES, op_index=i),
-            )
-        apply_op(work_root, body)
+        if _apply_if_pre(work_root, body) != PRE:
+            stale = UnitMismatch(MismatchReason.NO_LONGER_APPLIES, op_index=i)
+            detail = f"op {i} no longer applies after the earlier ops"
+            return UnitResult(MISMATCH, detail=detail, mismatch=stale, mismatches=(stale,))
+    # (detail, mismatch) of each rule broken; without every_rule, checking stops at the first
+    broken: List[Tuple[str, UnitMismatch]] = []
+
+    def done() -> bool:
+        return bool(broken) and not every_rule
+
     for i, body in enumerate(bodies):
         if classify(work_root, body) != POST:
-            return UnitResult(
-                MISMATCH,
-                detail=f"op {i} is not idempotent",
-                mismatch=UnitMismatch(MismatchReason.NOT_IDEMPOTENT, op_index=i),
-            )
-    before = selector_counts(root, bodies)
-    after = selector_counts(work_root, bodies)
-    for i, body in enumerate(bodies):
-        expected = before[i] - body.occurrences if isinstance(body, RemoveElement) else before[i]
-        if after[i] != expected:
-            return UnitResult(
-                MISMATCH,
-                detail=f"op {i} selector matched {before[i]} elements before and {after[i]} after",
-                mismatch=UnitMismatch(
+            broken.append((f"op {i} is not idempotent", UnitMismatch(MismatchReason.NOT_IDEMPOTENT, op_index=i)))
+            if done():
+                break
+    if not done():
+        before = selector_counts(root, bodies)
+        after = selector_counts(work_root, bodies)
+        for i, body in enumerate(bodies):
+            expected = before[i] - body.occurrences if isinstance(body, RemoveElement) else before[i]
+            if after[i] != expected:
+                count = UnitMismatch(
                     MismatchReason.SELECTOR_COUNT_CHANGED, op_index=i, matched_before=before[i], matched_after=after[i]
-                ),
-            )
-    if parameter_model_changed(tree, work):
+                )
+                broken.append((f"op {i} selector matched {before[i]} elements before and {after[i]} after", count))
+                if done():
+                    break
+    if not done():
+        for undone in _undone(work_root, earlier):
+            broken.append((_undone_text(undone), undone))
+            if done():
+                break
+    comparison = None
+    if not done():
+        comparison = compare_parameter_models(tree, work)
+        if comparison is ParameterModelComparison.CHANGED:
+            broken.append((PARAMETER_MODEL_CHANGED, UnitMismatch(MismatchReason.PARAMETER_MODEL_CHANGED)))
+    if broken:
+        detail, mismatch = broken[0]
         return UnitResult(
-            MISMATCH, detail=PARAMETER_MODEL_CHANGED, mismatch=UnitMismatch(MismatchReason.PARAMETER_MODEL_CHANGED)
+            MISMATCH,
+            detail=detail,
+            mismatch=mismatch,
+            parameter_model=comparison,
+            mismatches=tuple(m for _, m in broken),
         )
-    return UnitResult(APPLIED, tree=work)
+    return UnitResult(APPLIED, tree=work, parameter_model=comparison)
 
 
 def _series(value: str) -> Tuple[int, int]:
@@ -425,6 +596,8 @@ def series_satisfied(needed_from: Optional[str], galaxy_series: Optional[str]) -
 class PatchUnit:
     kind: ChangeKind
     ops: List[PatchOp] = field(default_factory=list)
+    # the ops' indexes into the ops the unit was planned from
+    indexes: Tuple[int, ...] = ()
 
     @property
     def skipped(self) -> bool:
@@ -432,13 +605,24 @@ class PatchUnit:
         return not self.ops
 
 
-def plan_units(patch_file: PatchFile, galaxy_series: Optional[str]) -> List[PatchUnit]:
-    """python2to3 ops, then security ops, then compat ops (CHANGE_KINDS order); ops gated out by needed_from are dropped."""
+def plan_op_units(
+    ops: Sequence[PatchOp],
+    op_kind: Callable[[PatchOp], ChangeKind],
+    op_needed_from: Callable[[PatchOp], Optional[str]],
+    galaxy_series: Optional[str],
+) -> List[PatchUnit]:
+    """python2to3 ops, then security ops, then compat ops (CHANGE_KINDS order), a unit for each kind an op has; ops
+    gated out by needed_from are dropped (a unit left without ops is skipped)."""
     units = []
     for kind in CHANGE_KINDS:
-        ops = patch_file.ops_of_kind(kind)
-        if not ops:
+        of_kind = [(i, op) for i, op in enumerate(ops) if op_kind(op) == kind]
+        if not of_kind:
             continue
-        active = [op for op in ops if series_satisfied(patch_file.op_needed_from(op), galaxy_series)]
-        units.append(PatchUnit(kind=kind, ops=active))
+        active = [(i, op) for i, op in of_kind if series_satisfied(op_needed_from(op), galaxy_series)]
+        units.append(PatchUnit(kind=kind, ops=[op for _, op in active], indexes=tuple(i for i, _ in active)))
     return units
+
+
+def plan_units(patch_file: PatchFile, galaxy_series: Optional[str]) -> List[PatchUnit]:
+    """A patch file's units (:func:`plan_op_units`), each op of the kind the file gives it."""
+    return plan_op_units(patch_file.ops or [], patch_file.op_kind, patch_file.op_needed_from, galaxy_series)
