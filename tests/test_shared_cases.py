@@ -6,9 +6,12 @@ Each case is a mixed file on a small tool, evaluated with checker.evaluate_file 
 file's state, mismatch (as the report and check write it), deep lint's message for it, param_model, and each unit's
 state, ops, mismatch and mismatches. Then why_not_a_key's words for Galaxy's reasons a path isn't a key, and the lines
 lint reports for Galaxy's verdict on a file's bytes (checker.format_problems of validate_patch_bytes: Galaxy's problems
-at their locations, and what it ignores or drops but param_model, which both collections carry).
+at their locations, and what it ignores or drops but param_model, which both collections carry), and the lines of the
+rules both collections add to Galaxy's format, which they word alike (POLICY_CASES).
 """
 
+import copy
+import inspect
 import os
 import sys
 import unittest
@@ -284,6 +287,85 @@ FORMAT_CASES: tuple = (
 )
 
 
+# A compat file both collections take, which each policy case changes in one rule.
+_COMPAT_FILE: dict = {
+    "format_version": 1,
+    "kind": "compat",
+    "needed_from": "26.1",
+    "galaxy_change": [{"repo": "galaxyproject/galaxy", "pr": 25005}],
+    "upstream": [],
+    "reproducibility": "identical",
+    "reproducibility_doc": "Jobs write the same bytes.",
+    "reproducibility_reason": "A copy holds the same bytes as the link.",
+    "ops": [{"replace_text": {"path": "command", "old": "ln -s", "new": "cp", "occurrences": 1}}],
+    "provenance": {"authored_against": [{"repo": "example/tools", "commit": "a" * 40, "path": "tools/t/t.xml"}]},
+}
+_COMMAND_OP = {"replace_text": {"path": "command", "old": "ln -s", "new": "cp", "occurrences": 1}}
+_ENTRY = {"repo": "example/tools", "pr": 7, "merge_commit": "b" * 40}
+_CHECK = {"absent": {"path": "command", "pattern": "(?<!')\\$x", "reason": "x reaches the shell unquoted."}}
+_SECURITY_OP = {"replace_text": {"path": "command", "old": "$x", "new": "'$x'", "occurrences": 1}}
+_ADD = {"add_element": {"parent": "outputs", "new": "<data name='o' format='txt'/>", "occurrences": 1}}
+
+
+def _compat(**fields):
+    """The compat file with fields set; a field set to None is written as null."""
+    return {**copy.deepcopy(_COMPAT_FILE), **fields}
+
+
+def _without(key):
+    return {k: v for k, v in copy.deepcopy(_COMPAT_FILE).items() if k != key}
+
+
+def _security(*checks):
+    """A file whose security op carries checks: a security file (the public collection's policy refuses its kind, which
+    the cases leave aside)."""
+    data = {k: v for k, v in _compat(kind="security", reproducibility="unusual_inputs").items() if k != "needed_from"}
+    return {**data, "ops": [copy.deepcopy(_SECURITY_OP)], "checks": list(checks)}
+
+
+def _mixed_for_compat_only():
+    """A mixed file with checks whose only authored content is for its compat unit."""
+    authored = dict(_COMPAT_FILE["provenance"]["authored_against"][0], kind="compat")
+    return _compat(
+        kind="mixed",
+        reproducibility="unusual_inputs",
+        ops=[{"kind": "security", **_SECURITY_OP}, {"kind": "compat", **_COMMAND_OP}],
+        checks=[_CHECK],
+        provenance={"authored_against": [authored]},
+    )
+
+
+def _upstream(**extra):
+    return [{**_ENTRY, **extra}]
+
+
+# (name, file, a line lint reports for it): one case per rule both collections add, worded alike
+POLICY_CASES: tuple = (
+    ("one ref per galaxy_change entry", _compat(galaxy_change=[{"repo": "a/b", "pr": 1, "commit": "abcdef1"}]), "galaxy_change[0]: needs exactly one of pr and commit"),
+    ("subset only as true", _compat(upstream=_upstream(subset=False)), "upstream[0]: subset is written only as subset: true"),
+    ("subset needs a note", _compat(upstream=_upstream(subset=True)), "upstream[0]: subset: true needs dropped (what the patch leaves out, and why) or variant (how the fix differs from upstream's), or both"),
+    ("a note only with subset", _compat(upstream=_upstream(dropped="the tests")), "upstream[0]: dropped only go with subset: true"),
+    ("a blank note", _compat(upstream=_upstream(subset=True, variant=" ")), "upstream[0]: variant is blank"),
+    ("reproducibility_doc TODO", _compat(reproducibility_doc="TODO"), "reproducibility_doc is blank or a placeholder (TODO)"),
+    ("reproducibility_reason TODO", _compat(reproducibility_reason="TODO"), "reproducibility_reason is blank or a placeholder (TODO)"),
+    ("below the proposed level", _without("reproducibility_reason"), "reproducibility below the proposed 'unusual_inputs' needs reproducibility_reason"),
+    ("a null op field", _compat(ops=[{"needed_from": None, **_COMMAND_OP}]), "ops[0].needed_from is null; leave the key out"),
+    ("a null provenance", _compat(provenance=None), "provenance is null; leave the key out"),
+    ("position written out", _compat(ops=[_ADD]), "ops[0]: add_element's position is written out (first, last, before:<path> or after:<path>)"),
+    ("param_model only unknown", _compat(param_model="same"), "param_model may only be 'unknown'"),
+    ("the first sanitizer", _security({"present": {"path": "inputs/param/sanitizer", "reason": "No sanitizer."}}), "checks[0]: a param's first <sanitizer> is the only one Galaxy reads: write sanitizer[1] (first predicate) in path"),
+    ("a check reason TODO", _security({"absent": dict(_CHECK["absent"], reason="TODO")}), "checks[0]: reason is blank or a placeholder (TODO); say what the check guards against"),
+    ("checks need a content", _mixed_for_compat_only(), "checks need an authored_against content without kind or with kind: security to be evaluated on"),
+)  # fmt: skip
+
+
+def lint_patch(data):
+    """checker.lint_patch on data, with a key where the collection's lint takes one (the private collection's)."""
+    if "key" in inspect.signature(checker.lint_patch).parameters:
+        return checker.lint_patch(data, {"owner": "iuc", "repo": "r", "tool_id": "t", "version": "1.0"})
+    return checker.lint_patch(data)
+
+
 class SharedCasesTest(unittest.TestCase):
     def test_mixed_files(self):
         for name, data, want in CASES:
@@ -311,6 +393,12 @@ class SharedCasesTest(unittest.TestCase):
             with self.subTest(name):
                 validation = galaxy_patches.validate_patch_bytes(raw, override=override)
                 self.assertEqual(checker.format_problems(validation), want)
+
+    def test_policy_lines(self):
+        self.assertEqual(lint_patch(_compat()), [])
+        for name, data, want in POLICY_CASES:
+            with self.subTest(name):
+                self.assertIn(want, lint_patch(data))
 
     def test_key_reasons(self):
         for path, why in KEY_CASES:
