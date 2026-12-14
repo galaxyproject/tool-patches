@@ -56,7 +56,7 @@ make lint
    .venv/bin/python -I -B tools/checker.py check --galaxy-series 26.0 PATCH TOOL.xml   # "state": "skipped"
    ```
 
-   `check` exits 3 when the ops apply but aren't idempotent, a selector matches a different number of nodes after patching, or the parameter model changes (a parameter's `help` or `label` counts: leave them as they are); [Check and apply](docs/format.md#check-and-apply) lists every exit status.
+   `check` exits 3 when the ops apply but aren't idempotent, a selector matches a different number of nodes after patching, or the parameter model changes (a parameter's `help` and `label` don't count); [Check and apply](docs/format.md#check-and-apply) lists every exit status.
 5. **Update `collection.yml`**: set `version` to today's date (`"YYYY.MM.DD"`) and `digest` to the output of `make digest`.
 6. **Run `make lint` and `make lint-deep`**. Deep lint needs a clone of each content repository your files name ([docs/format.md](docs/format.md#lint)); both end with `N files, 0 with problems`.
 7. **Update the table** in [docs/compat.md](docs/compat.md#the-patches), and the notes under it when a new Galaxy change is involved.
@@ -109,6 +109,8 @@ Both types:
 Galaxy accepts `provenance` and the upstream keys `dropped`, `variant` and `merge_state` from the open pull request [galaxyproject/galaxy#25233](https://github.com/galaxyproject/galaxy/pull/25233) (against release_25.1; its commit 2d3048884b7 adds them to Galaxy's patch file model), and Galaxy's later branches get them by merging forward. It isn't in a Galaxy release yet. An older Galaxy with tool patch support refuses a file with them as having unknown keys.
 
 #25233 runs [`checks`](docs/format.md#checks) (at its head 6346d2327bb): both types, `within`, an optional `pattern` on both, the negate rule (on `present` checks only), checks gathered from every collection's file, and the state `exposed`, as a report only (the tool still loads). No file with `checks` goes into `main` until #25233 is merged and the maintainers say so.
+
+The tooling vendors Galaxy's patch package from #25233 and the tooling API branch on it ([`tools/_vendor/VENDORED.md`](tools/_vendor/VENDORED.md)). At the vendored commit, Galaxy refuses a later unit of a file that undoes an earlier one (`undoes_earlier_unit`), and its parameter-model comparison leaves out `help` and `label` ([How a file is evaluated](docs/format.md#how-a-file-is-evaluated)); `make lint-deep` reads files the same way.
 
 ## Tables of patches by kind
 
