@@ -67,11 +67,12 @@ def mismatch_entry(mismatch, evaluated, units, bodies):
     """A mismatch (Galaxy's UnitMismatch, or None) of the unit evaluated (a UnitEvaluation of units, the evaluation's
     units; bodies: the op bodies of the file's ops) as lint --report, check and deep lint keep it (JSON): {"reason"},
     with "op", the op it is about as an index into the file's ops, when it is about one op, and for
-    selector_count_changed "matched_before" and "matched_after", the elements the op's selector matched before and after
-    the unit applied. For undoes_earlier_unit, "unit" (this unit's kind), "earlier_unit" (the kind of the unit it undoes)
-    and "earlier_op" (that unit's op it no longer leaves in place, a file index), "op" (the op of this unit that undid it:
-    engine.undoing_op, as Galaxy names the earlier op only) and, when the earlier op still reads as applied but its
-    selector matches another number of elements, "matched_before" and "matched_after". None without a mismatch."""
+    selector_count_changed "matched_before" and "matched_after", the elements the op's selector matched before and
+    after the unit applied. For undoes_earlier_unit, "unit" (this unit's kind), "earlier_unit" (the kind of the unit it
+    undoes) and "earlier_op" (that unit's op it no longer leaves in place, a file index), "op" (the op of this unit that
+    undid it: engine.undoing_op, as Galaxy names the earlier op only) and, when the earlier op still reads as applied
+    but its selector matches another number of elements, "matched_before" and "matched_after". None without a
+    mismatch."""
     if mismatch is None:
         return None
     out = {"reason": str(mismatch.reason)}
@@ -155,11 +156,12 @@ def galaxy_units(data, root, galaxy_series=None, tool_dir=None):
             evaluated.kind, ops, bodies, evaluated.input_tree.getroot(), G.engine.SKIPPED, None, None, (), skipped
         )
         if result is not None:
+            # Galaxy's mismatches lists every rule broken, its mismatch first: each entry built once
             mismatches = tuple(mismatch_entry(m, evaluated, evaluation.units, file_bodies) for m in result.mismatches)
             unit = dataclasses.replace(
                 unit,
                 state=result.state,
-                mismatch=mismatch_entry(result.mismatch, evaluated, evaluation.units, file_bodies),
+                mismatch=mismatches[0] if mismatches else None,
                 patched=result.tree.getroot() if result.tree is not None else None,
                 op_states=unit_op_states(result, len(ops)),
                 param_model=None if result.parameter_model is None else str(result.parameter_model),
@@ -182,12 +184,16 @@ def combined_state(states):
 
 
 def combined_param_model(units):
-    """How the units that applied change the parameter model, together: unknown when one of them can't tell (Galaxy
-    can't build its input tree's model), else same; None when none applied."""
-    models = [u.param_model for u in units if u.state == G.engine.APPLIED]
-    if not models:
+    """How a file's units change the parameter model, together: changed when a unit Galaxy refused changes it (that unit
+    stays out of the tool, but the file doesn't keep the model), else unknown when an applied unit can't tell (Galaxy
+    can't build its input tree's model), else same when one applied; None when none applied and none changed it."""
+    changed, unknown = str(G.ParameterModelComparison.CHANGED), str(G.ParameterModelComparison.UNKNOWN)
+    if any(u.param_model == changed for u in units):
+        return changed
+    applied = [u.param_model for u in units if u.state == G.engine.APPLIED]
+    if not applied:
         return None
-    return str(G.ParameterModelComparison.UNKNOWN) if str(G.ParameterModelComparison.UNKNOWN) in models else models[0]
+    return unknown if unknown in applied else str(G.ParameterModelComparison.SAME)
 
 
 def file_unit(data, units, kind=None):
@@ -195,7 +201,7 @@ def file_unit(data, units, kind=None):
     a mixed file's upstream entry's), that kind's unit, with state "absent" when the file has no ops of that kind;
     without kind (or with the file's own kind), the whole file: its one unit, or for a file of several kinds Galaxy's
     units each on the tree the ones before it leave, combined (combined_state, with the first mismatching unit's
-    mismatch and mismatches, the units' parameter model together, combined_param_model, and the tree Galaxy loads).
+    mismatch, the units' parameter model together, combined_param_model, and the tree Galaxy loads).
     Deep lint (authored contents and merges), the report and check read a content through this one function."""
     if kind is not None and kind != data.get("kind"):
         unit = next((u for u in units if u.kind == kind), None)
@@ -215,7 +221,6 @@ def file_unit(data, units, kind=None):
         mismatching.mismatch if mismatching else None,
         patched,
         param_model=combined_param_model(units),
-        mismatches=mismatching.mismatches if mismatching else (),
     )
 
 

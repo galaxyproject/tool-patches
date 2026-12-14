@@ -11,8 +11,10 @@ inputs and reports every difference, in four categories:
 - ops: for each file and content the tests evaluate (evaluate_file, which evaluates on Galaxy's package), the state of
   the unit deep lint judges (checker.file_unit: for a mixed file without kind, Galaxy's units combined), each unit's
   state, file ops and mismatch (units), the patched tree of Galaxy's engine (plan_units, evaluate_unit) against the
-  tooling's, and the tree loaded with every unit applied; and each op's reach into requirements, lint's rule (which
-  reads the tree) against Galaxy's (the op);
+  tooling's, and the tree loaded with every unit applied; each undoes_earlier_unit mismatch of every unit (undo:
+  Galaxy's UnitMismatch fields, the earlier op numbered in the file by plain index arithmetic, against lint's JSON;
+  tests/test_shared_cases.py's mixed files make sure there are some); and each op's reach into requirements, lint's
+  rule (which reads the tree) against Galaxy's (the op);
 - checks: each check on each content the tests evaluate it on (checker.check_outcome), and each file's checks on the
   content it was written for and on the tree loaded from it, Galaxy's check_passes against the tooling's;
 - selectors: each selector the tests and the patch files lint, and a fuzz set, Galaxy's selector validation against
@@ -63,6 +65,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 
 import test_checker  # noqa: E402
+import test_shared_cases  # noqa: E402
 import yaml  # noqa: E402
 from lxml import etree  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
@@ -436,7 +439,8 @@ def capture(deep=False):
     cap = _Capture(corpus)
     with cap.wrapped(), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         result = _ItemResult(cap)
-        unittest.TestLoader().loadTestsFromModule(test_checker).run(result)
+        for module in (test_checker, test_shared_cases):
+            unittest.TestLoader().loadTestsFromModule(module).run(result)
         corpus.tests_run = result.testsRun
         corpus.tests_failed = [t.id() for t, _ in result.failures + result.errors]
         before = Counter(evaluations=len(corpus.evaluations), check_runs=len(corpus.check_runs))
@@ -749,13 +753,34 @@ def galaxy_evaluate(data, root, galaxy_series, tool_path=None):
                 (kind, G.engine.MISMATCH, tree, G.UnitResult(G.engine.MISMATCH, mismatch=mismatch), bodies, indexes)
             )
             continue
-        result = G.engine.evaluate_unit(tree, bodies, earlier)
+        result = G.engine.evaluate_unit(tree, bodies, earlier, every_rule=True)
         units.append((kind, result.state, tree, result, bodies, indexes))
         if result.state == G.engine.APPLIED:
             tree = result.tree
         if result.state in (G.engine.APPLIED, G.engine.ALREADY_APPLIED):
             earlier.append(G.engine.earlier_unit(kind, tree, bodies))
     return units, tree
+
+
+def compare_undo(report, item, result, units, mine):
+    """Each undoes_earlier_unit mismatch of a unit (result: Galaxy's UnitResult, every rule) against lint's (mine: the
+    unit as evaluate_file's kinds give it, its mismatches): Galaxy's reason, earlier unit, the earlier op numbered in the
+    file by index arithmetic on Galaxy's units (units: galaxy_evaluate's), and the counts, independently of
+    checker.mismatch_entry. The op that undid it is lint's alone (engine.undoing_op; tests/test_shared_cases.py pins
+    it)."""
+    undo = str(G.MismatchReason.UNDOES_EARLIER_UNIT)
+    theirs = []
+    for m in result.mismatches if result is not None else ():
+        if m.reason == G.MismatchReason.UNDOES_EARLIER_UNIT:
+            earlier = next(indexes for kind, *_, indexes in units if kind == m.earlier_unit)
+            theirs.append((undo, str(m.earlier_unit), earlier[m.earlier_op_index], m.matched_before, m.matched_after))
+    ours = [
+        (m["reason"], m.get("earlier_unit"), m.get("earlier_op"), m.get("matched_before"), m.get("matched_after"))
+        for m in mine.get("mismatches") or ()
+        if m["reason"] == undo
+    ]
+    if theirs or ours:
+        report.compare("ops: undo", item, None if ours == theirs else f"undo: lint {ours} / galaxy {theirs}")
 
 
 def _classify(fn, root, op):
@@ -822,6 +847,7 @@ def compare_ops(report, corpus):
                 differs = ", ".join(k for k in ours_unit if ours_unit[k] != theirs_unit[k])
                 sig = f"unit {differs}: lint {ours_unit} / galaxy {theirs_unit}"
             report.compare("ops: units", f"{item} {unit_kind}", sig, what)
+            compare_undo(report, f"{item} {unit_kind}", unit_result, units, mine)
         # lint reads the tree (matched elements and their ancestors, and the fragments); Galaxy the op alone
         for unit_kind, _, tree, _, bodies, _ in unit:
             for i, body in enumerate(bodies):
@@ -982,7 +1008,8 @@ def build_report(deep=False):
     report = Report(corpus=corpus)
     report.notes.insert(
         0,
-        f"captured from {corpus.tests_run} tests of tests/test_checker.py ({len(corpus.tests_failed)} failed)"
+        f"captured from {corpus.tests_run} tests of tests/test_checker.py and tests/test_shared_cases.py"
+        f" ({len(corpus.tests_failed)} failed)"
         f"{f' and deep lint of {corpus.deep_files} patch files' if deep else ''}: {len(corpus.files)} files,"
         f" {len(corpus.evaluations)} evaluations, {len(corpus.check_runs)} check evaluations,"
         f" {len(corpus.selectors)} selectors; Galaxy's package: {G.SOURCE} ({G.NAME})",
@@ -1050,6 +1077,7 @@ WIRING = frozenset(
         "ops: units",
         "ops: patched tree",
         "ops: loaded tree",
+        "ops: undo",
         "checks: tests' evaluations",
         "checks: file on authored content",
         "checks: file on loaded content",
@@ -1070,6 +1098,7 @@ CATEGORIES = (
     "ops: touches requirements",
     "ops: patched tree",
     "ops: loaded tree",
+    "ops: undo",
     "checks: tests' evaluations",
     "checks: file on authored content",
     "checks: file on loaded content",

@@ -48,21 +48,27 @@ def unpack_check(check):
 
 def undoing_op(evaluated, bodies, earlier_body):
     """The op of a unit (evaluated: Galaxy's UnitEvaluation; bodies: the op bodies its ops index) that undid an earlier
-    unit's op (earlier_body), as an index into the ops given: the first of the unit's ops after which, the unit's ops
-    applied in order on its input tree (Galaxy's classify_and_apply), the earlier op no longer reads as applied or its
-    selector matches another number of elements than there. Galaxy's undoes_earlier_unit mismatch names the earlier op
-    only; this names the later one for lint's message."""
+    unit's op (earlier_body), as an index into the ops given: the unit's ops applied in order on its input tree
+    (Galaxy's classify_and_apply), the start of the final run of ops after which the earlier op doesn't hold (no longer
+    reads as applied, or its selector matches another number of elements than on the input tree), the run that lasts
+    to the end of the unit, where Galaxy found it undone. A break that a later op repairs isn't the one reported.
+    Galaxy's undoes_earlier_unit mismatch names the earlier op only (t28 is asked to report the undoing op too, which
+    would replace this)."""
     tree = evaluated.input_tree
     unit_bodies = [bodies[i] for i in evaluated.ops]
     count = len(G.xmlutil.find(tree.getroot(), earlier_body.selector))
-    for n in range(1, len(unit_bodies) + 1):
-        root = G.classify_and_apply(tree, unit_bodies[:n]).tree.getroot()
-        if (
-            G.engine.classify(root, earlier_body) != G.engine.POST
-            or len(G.xmlutil.find(root, earlier_body.selector)) != count
-        ):
-            return evaluated.ops[n - 1]
-    return evaluated.ops[-1]
+
+    def holds(root):
+        return (
+            G.engine.classify(root, earlier_body) == G.engine.POST
+            and len(G.xmlutil.find(root, earlier_body.selector)) == count
+        )
+
+    # the longest prefix of the unit's ops after which the earlier op still holds (none: the input tree, where it does)
+    for n in range(len(unit_bodies) - 1, 0, -1):
+        if holds(G.classify_and_apply(tree, unit_bodies[:n]).tree.getroot()):
+            return evaluated.ops[n]
+    return evaluated.ops[0]
 
 
 def start_tag(tag, attributes):
