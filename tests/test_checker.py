@@ -774,7 +774,10 @@ class CheckEvaluationTest(unittest.TestCase):
         self.assertEqual(self.outcome(GUARDED, validator), (True, ["^[A-Za-z0-9_.-]+$"]))
         self.assertEqual(self.outcome(UNGUARDED, validator), (False, []))
         self.assertEqual(self.outcome(GUARDED.replace("+$", "+"), validator), (False, []))
-        self.assertEqual(self.outcome(GUARDED, present("inputs/param/validator")), (True, ['<validator type="regex">']))
+        self.assertEqual(
+            self.outcome(GUARDED, present("inputs/param/validator")),
+            (True, ['/tool/inputs/param/validator <validator type="regex">']),
+        )
         self.assertEqual(self.outcome(UNGUARDED, present("inputs/param/validator")), (False, []))
         two = GUARDED.replace("<validator", '<validator type="length" min="1"/><validator', 1)
         self.assertEqual(self.outcome(two, validator), (True, ["^[A-Za-z0-9_.-]+$"]))
@@ -784,13 +787,21 @@ class CheckEvaluationTest(unittest.TestCase):
         # within selects nothing; when it fails, shows the elements without one
         each = present("validator", r"^\^\[A-Za-z0-9_.-\]\+\$$", within="inputs/param[@type='text']")
         self.assertEqual(self.outcome(GUARDED, each), (True, ["^[A-Za-z0-9_.-]+$"]))
-        self.assertEqual(self.outcome(UNGUARDED, each), (False, ['<param name="sample_name" type="text">']))
+        self.assertEqual(
+            self.outcome(UNGUARDED, each), (False, ['/tool/inputs/param <param name="sample_name" type="text">'])
+        )
         both = GUARDED.replace("</inputs>", '<param name="label" type="text"/></inputs>')
-        self.assertEqual(self.outcome(both, each), (False, ['<param name="label" type="text">']))
+        self.assertEqual(self.outcome(both, each), (False, ['/tool/inputs/param[2] <param name="label" type="text">']))
         self.assertEqual(self.outcome(UNSANITIZED, each), (True, []))
         self.assertEqual(
             self.outcome(both, present(".", within="inputs/param")),
-            (True, ['<param name="sample_name" type="text">', '<param name="label" type="text">']),
+            (
+                True,
+                [
+                    '/tool/inputs/param[1] <param name="sample_name" type="text">',
+                    '/tool/inputs/param[2] <param name="label" type="text">',
+                ],
+            ),
         )
 
     def test_negate_false_counts_as_a_match(self):
@@ -799,7 +810,7 @@ class CheckEvaluationTest(unittest.TestCase):
         self.assertEqual(self.outcome(not_negated, validator), (True, ["^[A-Za-z0-9_.-]+$"]))
         self.assertEqual(
             self.outcome(not_negated, present("inputs/param/validator")),
-            (True, ['<validator type="regex" negate="false">']),
+            (True, ['/tool/inputs/param/validator <validator type="regex" negate="false">']),
         )
         each = present("validator", r"^\^\[A-Za-z0-9_.-\]\+\$$", within="inputs/param[@type='text']")
         self.assertEqual(self.outcome(not_negated, each), (True, ["^[A-Za-z0-9_.-]+$"]))
@@ -812,14 +823,19 @@ class CheckEvaluationTest(unittest.TestCase):
             negated = GUARDED.replace('<validator type="regex">', f'<validator type="regex" negate="{value}">')
             self.assertEqual(self.outcome(negated, validator), (False, []))
             self.assertEqual(self.outcome(negated, present("inputs/param/validator")), (False, []))
-            self.assertEqual(self.outcome(negated, each), (False, ['<param name="sample_name" type="text">']))
+            self.assertEqual(
+                self.outcome(negated, each), (False, ['/tool/inputs/param <param name="sample_name" type="text">'])
+            )
 
     def test_present_matches_beside_a_negated_element(self):
         negated = '<validator type="regex" negate="true">^[A-Za-z0-9_.-]+$</validator>'
         both = GUARDED.replace('<validator type="regex">', negated + '<validator type="regex">')
         validator = present("inputs/param/validator", r"^\^\[A-Za-z0-9_.-\]\+\$$")
         self.assertEqual(self.outcome(both, validator), (True, ["^[A-Za-z0-9_.-]+$"]))
-        self.assertEqual(self.outcome(both, present("inputs/param/validator")), (True, ['<validator type="regex">']))
+        self.assertEqual(
+            self.outcome(both, present("inputs/param/validator")),
+            (True, ['/tool/inputs/param/validator[2] <validator type="regex">']),
+        )
         each = present("validator", r"^\^\[A-Za-z0-9_.-\]\+\$$", within="inputs/param[@type='text']")
         self.assertEqual(self.outcome(both, each), (True, ["^[A-Za-z0-9_.-]+$"]))
 
@@ -833,19 +849,26 @@ class CheckEvaluationTest(unittest.TestCase):
         negated = GUARDED.replace('<validator type="regex">', '<validator type="regex" negate="true">')
         self.assertEqual(self.hits(negated, check(path="inputs/param/validator", pattern=r"\+\$$")), ["+$"])
         self.assertEqual(
-            self.hits(negated, guard("inputs/param/validator")), ['<validator type="regex" negate="true">']
+            self.hits(negated, guard("inputs/param/validator")),
+            ['/tool/inputs/param/validator <validator type="regex" negate="true">'],
         )
 
     def test_absent_without_pattern(self):
-        # fails when its path selects any element, showing each one's start tag; passes when it selects none
+        # fails when its path selects any element, showing each one's path and start tag; passes when it selects none
         sanitize = guard("inputs//param[@name='sample_name']/sanitizer[@sanitize]")
         self.assertEqual(self.hits(SANITIZED_PARAM, sanitize), [])
         self.assertEqual(self.hits(UNGUARDED, sanitize), [])
         # whatever the value: an attribute test is exact, Galaxy's reading of sanitize isn't
         for value in ("False", "no", "0", "True"):
             off = SANITIZED_PARAM.replace("<sanitizer ", f'<sanitizer sanitize="{value}" ')
-            self.assertEqual(self.hits(off, sanitize), [f'<sanitizer sanitize="{value}" invalid_char="">'])
-        self.assertEqual(self.hits(SANITIZED_PARAM, guard("inputs/param")), ['<param name="sample_name" type="text">'])
+            self.assertEqual(
+                self.hits(off, sanitize),
+                [f'/tool/inputs/param/sanitizer <sanitizer sanitize="{value}" invalid_char="">'],
+            )
+        self.assertEqual(
+            self.hits(SANITIZED_PARAM, guard("inputs/param")),
+            ['/tool/inputs/param <param name="sample_name" type="text">'],
+        )
 
     def test_absent_without_pattern_tool_wide(self):
         # a path is relative to the tool, so options[@sanitize] reads <tool>'s own <options>, not a select's
@@ -855,7 +878,7 @@ class CheckEvaluationTest(unittest.TestCase):
         )
         self.assertEqual(self.hits(select, tool_wide), [])
         off = SANITIZED_PARAM.replace("<tool>", '<tool><options sanitize="false"/>')
-        self.assertEqual(self.hits(off, tool_wide), ['<options sanitize="false">'])
+        self.assertEqual(self.hits(off, tool_wide), ['/tool/options <options sanitize="false">'])
 
 
 def write_collection(root, files):
@@ -886,9 +909,42 @@ class CollectionLintTest(unittest.TestCase):
             problems,
             {
                 os.path.join("patches", "example/t/1.0.yml"): [
-                    "path is not a key Galaxy reads (docs/format.md#keys-and-paths)"
+                    "path is not a key Galaxy reads: it isn't patches/<owner>/<repo>/<tool_id>/<version>.yml or"
+                    " patches/_local/<tool_id>/<version>.yml (docs/format.md#keys-and-paths)"
                 ]
             },
+        )
+
+    def test_key_reasons(self):
+        for rel, why in (
+            ("patches/a/b/c/d/e/f.yml", "it isn't patches/<owner>/<repo>/<tool_id>/<version>.yml or"),
+            ("patches/_local/__SET_METADATA__/1.0.yml", "no keys for Galaxy-bundled tools"),
+            ("patches/_local/CONVERTER_x/1.0.yml", "no keys for Galaxy-bundled tools"),
+            ("patches/_lost_and_found/t/1.0.yml", "Galaxy never reads patches/_lost_and_found/"),
+            ("patches/a/.b/t/1.0.yml", "'.b' isn't a key segment"),
+            ("patches/a/b/t/1.0/x.yml", "an override, @<changeset>.yml"),
+            ("patches/a/b/t/1.0.exclusions.yml", "an exclusions file"),
+        ):
+            self.assertIsNone(galaxy_patches.key_for_path(rel), rel)
+            [problem] = checker.lint_key(None, rel)
+            self.assertTrue(problem.startswith(f"path is not a key Galaxy reads: {why}"), problem)
+        self.assertEqual(checker.lint_key(("_local", "t", "1.0"), "patches/_local/t/1.0.yml"), [])
+
+    def collection_problems(self, text):
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "patches"))
+            with open(os.path.join(root, "collection.yml"), "w") as f:
+                f.write(text)
+            return checker.collection_problems(root)
+
+    def test_a_wrong_format_version_is_reported_once(self):
+        problems = self.collection_problems('name: c\nversion: "2026.12.07"\nformat_version: 2\ndigest: x\n')
+        self.assertEqual(problems, ["format_version must be 1"])
+
+    def test_a_collection_galaxy_cant_read(self):
+        [problem] = self.collection_problems('name: [c]\nversion: "2026.12.07"\nformat_version: 1\ndigest: x\n')
+        self.assertTrue(
+            problem.startswith("Galaxy can't read the collection, so lint can't compute its digest: invalid")
         )
 
     def test_digest(self):
@@ -1177,6 +1233,89 @@ class EvaluateFileTest(unittest.TestCase):
         self.assertEqual((r["state"], r["mismatch"]), ("mismatch", {"reason": "parameter_model_changed"}))
         self.assertEqual(problem, "here: parameter model changed after patching")
 
+    def test_a_label_or_help_change_is_a_changed_parameter_model(self):
+        # Galaxy's parameter model keeps a parameter's help and label (docs/format.md#parameter-model): this pins today's
+        # behaviour, which a re-vendor where Galaxy ignores them turns into applied
+        for attr in ("label", "help"):
+            reworded = V_GUARDED.replace('type="text">', f'type="text" {attr}="letters, digits, _ . and - only">')
+            op = {"replace_element": {**V_OP["replace_element"], "new": reworded}}
+            r, problem = self.evaluate(patch(ops=[op]))
+            self.assertEqual((r["state"], r["mismatch"]), ("mismatch", {"reason": "parameter_model_changed"}), attr)
+
+    def test_a_mixed_file_without_kind_reads_galaxys_units_combined(self):
+        # file_unit: Galaxy's units, each on the tree the ones before it leave; the first mismatching unit's mismatch
+        # (its op numbered in the file) is the whole file's
+        ops = [dict(kind="compat", **self.PRINTF_OP), dict(kind="security", **self.RENAME_OP)]
+        r, problem = self.evaluate(patch(kind="mixed", ops=ops))
+        self.assertEqual((r["state"], r["mismatch"]), ("mismatch", {"reason": "not_idempotent", "op": 1}))
+        self.assertEqual(
+            r["kinds"],
+            {
+                "security": {"state": "mismatch", "ops": [1], "mismatch": {"reason": "not_idempotent", "op": 1}},
+                "compat": {"state": "applied", "ops": [0]},
+            },
+        )
+        self.assertEqual(problem, "here: apply is not idempotent: op 1 doesn't read as applied after patching")
+        printed = V_TOOL.replace("echo", "printf")
+        r = checker.evaluate_file(
+            patch(kind="mixed", ops=[dict(kind="security", **V_OP), dict(kind="compat", **self.PRINTF_OP)]),
+            galaxy_patches.xmlutil.parse_fragment(printed),
+        )
+        self.assertEqual((r["state"], r["kinds"]["compat"]["state"]), ("applied", "already_applied"))
+
+
+class CheckCommandTest(unittest.TestCase):
+    """check and apply: the JSON (check_report) and the exit status (exit_code), as the private collection's."""
+
+    def run_cli(self, cmd, data, tool=TOOL, series=None):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "p.yml"), "w") as f:
+                f.write(patch_yaml.dump(data))
+            with open(os.path.join(d, "t.xml"), "w") as f:
+                f.write(tool)
+            out = os.path.join(d, "out.xml")
+            args = [cmd, os.path.join(d, "p.yml"), os.path.join(d, "t.xml")]
+            args += ["-o", out] if cmd == "apply" else []
+            args += ["--galaxy-series", series] if series else []
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = checker.main(args)
+            return code, json.loads(stdout.getvalue() or "null"), stderr.getvalue(), os.path.exists(out)
+
+    def test_json_fields(self):
+        code, out, _, _ = self.run_cli("check", patch())
+        self.assertEqual(code, 0)
+        self.assertEqual(list(out), ["state", "kinds", "touches_requirements", "param_model", "expanded_sha256"])
+        self.assertEqual(out["kinds"], {"compat": {"state": "applied", "ops": [0]}})
+
+    def test_skipped_and_already_applied(self):
+        self.assertEqual(self.run_cli("check", patch(), series="26.0")[:2][0], 0)
+        code, out, err, written = self.run_cli("apply", patch(), series="26.0")
+        self.assertEqual((code, out["state"], written), (1, "skipped", False))
+        self.assertIn("not applied: skipped", err)
+        done = TOOL.replace("ln -s", "cp")
+        self.assertEqual(self.run_cli("check", patch(), tool=done)[0], 0)
+        self.assertEqual(self.run_cli("apply", patch(), tool=done)[0], 1)
+        self.assertEqual(self.run_cli("apply", patch())[0::3], (0, True))
+
+    def test_mismatch(self):
+        missing = {"replace_text": {"path": "command", "old": "cat", "new": "head", "occurrences": 1}}
+        code, out, _, _ = self.run_cli("check", patch(ops=[missing]))
+        self.assertEqual((code, out["mismatch"]), (1, {"reason": "op_does_not_apply", "op": 0}))
+
+    def test_unit_rules_exit_3(self):
+        integer = {"replace_element": {**V_OP["replace_element"], "new": '<param name="sample_name" type="integer"/>'}}
+        for cmd in ("check", "apply"):
+            code, out, err, written = self.run_cli(cmd, patch(ops=[integer]), tool=V_TOOL)
+            self.assertEqual((code, out["mismatch"], written), (3, {"reason": "parameter_model_changed"}, False))
+            self.assertIn("parameter model changed after patching", err)
+
+    def test_a_missing_macro_file_exits_4(self):
+        tool = TOOL.replace("<command>", "<macros><import>../macros/shared.xml</import></macros><command>")
+        code, out, err, _ = self.run_cli("check", patch(), tool=tool)
+        self.assertEqual((code, out), (4, None))
+        self.assertIn("shared.xml", err)
+
 
 class DeepLintTest(unittest.TestCase):
     """Deep lint on a git repository with the tool at three commits: before the fix, with it, and fixed differently."""
@@ -1256,12 +1395,12 @@ class DeepLintTest(unittest.TestCase):
         self.assertIn("already_applied, expected applied", errs[0])
 
     def test_authored_against_with_kind(self):
-        # At "quoted" the security op is already applied and the compat op is ready: the whole file is a mismatch,
-        # while the compat unit alone applies.
+        # At "quoted" the security op is already applied and the compat op is ready: read as Galaxy reads the file's
+        # units (file_unit), the whole file is applied, and so is the compat unit alone.
         quoted = self.commits["quoted"]
-        errs, _ = self.deep(mixed([authored(commit=quoted)]))
-        self.assertEqual(len(errs), 1)
-        self.assertIn("mismatch, expected applied", errs[0])
+        errs, record = self.deep(mixed([authored(commit=quoted)]))
+        self.assertEqual(errs, [])
+        self.assertEqual(record[0]["found"], "applied")
         errs, record = self.deep(mixed([authored(commit=quoted, kind="compat")]))
         self.assertEqual(errs, [])
         self.assertEqual(record[0]["kind"], "compat")
@@ -1279,17 +1418,17 @@ class DeepLintTest(unittest.TestCase):
         self.assertEqual(record[-1]["kind"], "compat")
 
     def test_upstream_without_kind_in_mixed_file(self):
-        # At "post" the compat unit reads already_applied, but the whole file is a mismatch (the security op is ready,
-        # the compat op's anchor isn't there): an entry without kind is judged on the whole file.
+        # At "post" the compat unit reads already_applied and the security op is ready: an entry without kind is judged
+        # on the whole file, Galaxy's units combined (file_unit), which reads applied.
         data = mixed([authored(commit=self.commits["pre"], kind=k) for k in ("security", "compat")])
-        data["upstream"] = [upstream(merge_commit=self.commits["post"], merge_state="mismatch")]
+        data["upstream"] = [upstream(merge_commit=self.commits["post"], merge_state="applied")]
         errs, record = self.deep(data)
         self.assertEqual(errs, [])
-        self.assertEqual((record[-1]["expected"], record[-1]["found"]), ("mismatch", "mismatch"))
+        self.assertEqual((record[-1]["expected"], record[-1]["found"]), ("applied", "applied"))
         self.assertNotIn("kind", record[-1])
         data["upstream"] = [upstream(merge_commit=self.commits["post"])]
         errs, _ = self.deep(data)
-        self.assertIn("mismatch, expected already_applied", errs[0])
+        self.assertIn("applied, expected already_applied", errs[0])
 
     # ---- checks ----
 
@@ -1370,7 +1509,7 @@ class DeepLintTest(unittest.TestCase):
             errs,
             [
                 f"{self.v_where('unguarded')}: check 0 doesn't find its guard in the patched tool"
-                ' under <param name="sample_name" type="text">'
+                ' under /tool/inputs/param <param name="sample_name" type="text">'
             ],
         )
 
@@ -1420,7 +1559,7 @@ class DeepLintTest(unittest.TestCase):
             [
                 f"{where}: already_applied, expected applied",
                 f"{where}: check 1 already finds its guard in the content the file was written for:"
-                " '<sanitizer invalid_char=\"\">'",
+                " '/tool/inputs/param/sanitizer <sanitizer invalid_char=\"\">'",
             ],
         )
 
@@ -1467,7 +1606,7 @@ class DeepLintTest(unittest.TestCase):
             errs,
             [
                 f"{self.v_where('unguarded')}: check 1 selects an element in the patched tool:"
-                ' <sanitizer sanitize="False" invalid_char="">'
+                ' /tool/inputs/param/sanitizer <sanitizer sanitize="False" invalid_char="">'
             ],
         )
 
@@ -1476,7 +1615,7 @@ class DeepLintTest(unittest.TestCase):
         checks = (present(S_FIRST), guard(f"{S_PATH}[@sanitize]"))
         errs, _ = self.deep(self.sanitized(*checks, ups=[off]))
         where = f"example/tools#7 merge {self.commits['sanitizer_off'][:11]} (tools/v/v.xml)"
-        shown = '<sanitizer sanitize="False" invalid_char="">'
+        shown = '/tool/inputs/param/sanitizer <sanitizer sanitize="False" invalid_char="">'
         self.assertEqual(errs, [f"{where}: check 1 selects an element in the merged content: {shown}"])
         errs, _ = self.deep(self.opened(self.sanitized(*checks, ups=[off]), 1))
         self.assertEqual(errs, [])
@@ -1579,7 +1718,7 @@ class DeepLintTest(unittest.TestCase):
         errs, _ = self.deep(data)
         self.assertEqual(errs, [])
         # An entry without kind is the whole file's, so it is checked.
-        data["upstream"] = [upstream(merge_commit=self.commits["post"], merge_state="mismatch")]
+        data["upstream"] = [upstream(merge_commit=self.commits["post"], merge_state="applied")]
         errs, _ = self.deep(data)
         self.assertEqual(len(errs), 1, errs)
         self.assertIn("check 0 matches the merged content: '$input'", errs[0])
@@ -1608,8 +1747,6 @@ class DeepLintTest(unittest.TestCase):
                     "path": "tools/t/t.xml",
                     "expected": "applied",
                     "found": "applied",
-                    "idempotent": True,
-                    "unstable_selectors": [],
                     "param_model": "same",
                     "touches_requirements": False,
                 },

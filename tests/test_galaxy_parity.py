@@ -8,9 +8,11 @@ inputs and reports every difference, in four categories:
 
 - format: Galaxy's PatchFile against lint_patch for each patch file under patches/ and each file the tests lint; each
   op (PatchOp against _lint_op) and each check (PatchCheck against _lint_checks) of those files, on its own;
-- ops: for each file and content the tests evaluate (evaluate_file, which evaluates on Galaxy's package), the state and
-  the patched tree of Galaxy's engine (plan_units, evaluate_unit) against the tooling's, and the tree loaded with every
-  unit applied; and each op's reach into requirements, lint's rule (which reads the tree) against Galaxy's (the op);
+- ops: for each file and content the tests evaluate (evaluate_file, which evaluates on Galaxy's package), the state of
+  the unit deep lint judges (checker.file_unit: for a mixed file without kind, Galaxy's units combined), each unit's
+  state, file ops and mismatch (units), the patched tree of Galaxy's engine (plan_units, evaluate_unit) against the
+  tooling's, and the tree loaded with every unit applied; and each op's reach into requirements, lint's rule (which
+  reads the tree) against Galaxy's (the op);
 - checks: each check on each content the tests evaluate it on (checker.check_outcome), and each file's checks on the
   content it was written for and on the tree loaded from it, Galaxy's check_passes against the tooling's;
 - selectors: each selector the tests and the patch files lint, and a fuzz set, Galaxy's selector validation against
@@ -24,6 +26,14 @@ each patch file's deep lint is captured as well: its ops and checks on the conte
 upstream merges. make parity passes --deep when content clones are there, as deep lint finds them: $TOOL_PATCHES_CLONES
 when it is set, else .clones/. A deep run fails when deep lint can't find a content (the clones are short of a
 repository or a commit) or adds no input; without --deep the report says the deep part was skipped.
+
+Since evaluation moved onto Galaxy's package (evaluate_patch_file, evaluate_check), most of the ops and checks categories
+test wiring only: which unit, on which tree, needed_from gating, the units chained, a file's op numbers, file_unit's
+reading; both sides run Galaxy's engine. ops: touches requirements (lint's tree rule against Galaxy's static one) is
+still independent, as are format, selectors and the collection. That a change to evaluation leaves the corpus results
+alone is shown by the deep report diff instead, a Finish step of such a change: run `checker.py lint --deep --report
+AFTER.json` (with the clones make lint-deep uses) and compare it, file by file and evaluation by evaluation, with the
+report taken before the change; every field that changes is to be listed as intended.
 
 Lint's rules that are this collection's own policy (POLICY, each a specific message) aren't format differences. Where
 both refuse an input, they agree only when Galaxy's first error is among lint's messages; otherwise that is a difference
@@ -144,15 +154,6 @@ ALLOWED = {
     ),
     ("format: files", "lint refuses, galaxy accepts: check N: reason must be a non-empty string"): (
         "lint refuses a blank or TODO reason, Galaxy only an empty one"
-    ),
-    # Deep lint evaluates a mixed file on a content without kind (and at an upstream merge without kind) with every
-    # op as one unit; Galaxy evaluates each kind's unit on the tree the units before it leave. Where one unit is
-    # already applied and the other applies, lint reads a mismatch.
-    ("ops: state", "mixed file, whole: lint mismatch / galaxy security:already_applied+compat:applied"): (
-        "evaluate_file takes a mixed file's ops as one unit without kind; Galaxy evaluates each kind's unit"
-    ),
-    ("ops: state", "mixed file, whole: lint mismatch / galaxy security:applied+compat:already_applied"): (
-        "evaluate_file takes a mixed file's ops as one unit without kind; Galaxy evaluates each kind's unit"
     ),
     # Same verdicts; the wording of two selector messages differs.
     ("selectors: repository", _LXML_ERROR): "lint appends lxml's error to 'invalid selector …'; Galaxy doesn't",
@@ -668,38 +669,66 @@ def compare_selectors(report, corpus):
 
 
 def galaxy_units(data, galaxy_series):
-    """[(kind, [op bodies])] in the order Galaxy applies them, without the ops gated out by needed_from: plan_units of
-    the file when Galaxy's model takes it, else planned from its ops (each validated alone) the same way."""
+    """[(kind, [op bodies], [their indexes in the file's ops])] in the order Galaxy applies them, without the ops gated
+    out by needed_from: plan_units of the file when Galaxy's model takes it, else planned from its ops (each validated
+    alone) the same way."""
     patch, _ = _galaxy_validate(G.model.PatchFile, data)
     if patch is not None:
-        return [(u.kind, [op.body for op in u.ops]) for u in G.engine.plan_units(patch, galaxy_series)]
+        out = []
+        for u in G.engine.plan_units(patch, galaxy_series):
+            indexes = [i for op in u.ops for i, file_op in enumerate(patch.ops or []) if file_op is op]
+            out.append((u.kind, [op.body for op in u.ops], indexes))
+        return out
     ops = [G.model.PatchOp.model_validate(op) for op in data["ops"]]
     default = None if data.get("kind") == spec.MIXED else data.get("kind")
     units = []
     for kind in G.model.CHANGE_KINDS:
-        of_kind = [op for op in ops if (op.kind or default) == kind]
+        of_kind = [i for i, op in enumerate(ops) if (op.kind or default) == kind]
         if of_kind:
 
             def needed(op, kind=kind):
                 return (op.needed_from or data.get("needed_from")) if kind == spec.COMPAT else None
 
-            units.append((kind, [op.body for op in of_kind if G.engine.series_satisfied(needed(op), galaxy_series)]))
+            active = [i for i in of_kind if G.engine.series_satisfied(needed(ops[i]), galaxy_series)]
+            units.append((kind, [ops[i].body for i in active], active))
     return units
 
 
+def combined_state(states):
+    """A whole file's state from its units' states, as this test reads the rule checker.file_unit documents: skipped if
+    every unit is, else mismatch if one is, else applied if one is, else already_applied."""
+    states = [s for s in states if s != G.engine.SKIPPED]
+    if not states:
+        return G.engine.SKIPPED
+    return next((s for s in (G.engine.MISMATCH, G.engine.APPLIED) if s in states), G.engine.ALREADY_APPLIED)
+
+
+def mismatch_dict(result, indexes):
+    """A unit's mismatch (Galaxy's UnitMismatch) as lint reports one: reason, the op numbered in the file, counts."""
+    mismatch = result.mismatch if result is not None else None
+    if mismatch is None:
+        return None
+    out = {"reason": str(mismatch.reason)}
+    if mismatch.op_index is not None:
+        out["op"] = indexes[mismatch.op_index]
+    if mismatch.matched_before is not None:
+        out.update(matched_before=mismatch.matched_before, matched_after=mismatch.matched_after)
+    return out
+
+
 def galaxy_evaluate(data, root, galaxy_series):
-    """([(kind, state, input tree, UnitResult or None, op bodies)], loaded tree): the units as Galaxy's engine
-    evaluates them, each on the tree the ones before leave, and the tree Galaxy loads (without site policy or script
-    guards), from the engine's own functions (plan_units, evaluate_unit) rather than evaluate_patch_file, which the
-    tooling calls."""
+    """([(kind, state, input tree, UnitResult or None, op bodies, their file indexes)], loaded tree): the units as
+    Galaxy's engine evaluates them, each on the tree the ones before leave, and the tree Galaxy loads (without site
+    policy or script guards), from the engine's own functions (plan_units, evaluate_unit) rather than
+    evaluate_patch_file, which the tooling calls."""
     tree = etree.ElementTree(copy.deepcopy(root))
     units = []
-    for kind, bodies in galaxy_units(data, galaxy_series):
+    for kind, bodies, indexes in galaxy_units(data, galaxy_series):
         if not bodies:
-            units.append((kind, G.engine.SKIPPED, tree, None, bodies))
+            units.append((kind, G.engine.SKIPPED, tree, None, bodies, indexes))
             continue
         result = G.engine.evaluate_unit(tree, bodies)
-        units.append((kind, result.state, tree, result, bodies))
+        units.append((kind, result.state, tree, result, bodies, indexes))
         if result.state == G.engine.APPLIED:
             tree = result.tree
     return units, tree
@@ -744,18 +773,26 @@ def compare_ops(report, corpus):
         ours = r["state"]
         if len(unit) == 1:
             theirs, result = unit[0][1], unit[0][3]
-        else:  # a mixed file evaluated whole: evaluate_file takes every op as one unit, Galaxy each kind's
-            states = {u[1] for u in unit}
-            theirs = states.pop() if len(states) == 1 else "+".join(f"{u[0]}:{u[1]}" for u in unit)
-            result = None
+        else:  # a mixed file evaluated whole: Galaxy's units combined, as file_unit documents the rule
+            theirs, result = combined_state([u[1] for u in unit]), None
         what = f"kind {kind}" if kind else "whole file"
         if ours == theirs:
             report.compare("ops: state", item)
         else:
             shape = "mixed file, " + ("one unit" if kind else "whole") if mixed else "one unit"
             report.compare("ops: state", item, f"{shape}: lint {ours} / galaxy {theirs}", f"{what}: {r}")
+        # each unit: the file ops it evaluated, and its mismatch (reason, op numbered in the file, counts)
+        for unit_kind, state, _, unit_result, _, indexes in units:
+            mine = r["kinds"].get(unit_kind, {})
+            theirs_unit = {"state": state, "ops": indexes, "mismatch": mismatch_dict(unit_result, indexes)}
+            ours_unit = {"state": mine.get("state"), "ops": mine.get("ops"), "mismatch": mine.get("mismatch")}
+            sig = None
+            if ours_unit != theirs_unit:
+                differs = ", ".join(k for k in ours_unit if ours_unit[k] != theirs_unit[k])
+                sig = f"unit {differs}: lint {ours_unit} / galaxy {theirs_unit}"
+            report.compare("ops: units", f"{item} {unit_kind}", sig, what)
         # lint reads the tree (matched elements and their ancestors, and the fragments); Galaxy the op alone
-        for unit_kind, _, tree, _, bodies in unit:
+        for unit_kind, _, tree, _, bodies, _ in unit:
             for i, body in enumerate(bodies):
                 a = _classify(engine.touches_requirements, tree.getroot(), body)
                 b = _classify(lambda _, body: G.model.op_touches_requirements(body), tree.getroot(), body)
@@ -982,6 +1019,7 @@ CATEGORIES = (
     "selectors: repository",
     "selectors: fuzz",
     "ops: state",
+    "ops: units",
     "ops: touches requirements",
     "ops: patched tree",
     "ops: loaded tree",

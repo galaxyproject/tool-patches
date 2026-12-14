@@ -62,25 +62,32 @@ def galaxy_patch(data):
     return validation.patch
 
 
+def mismatch_entry(mismatch, ops):
+    """A unit's mismatch (Galaxy's UnitMismatch, or None) as lint --report, check and deep lint keep it (JSON):
+    {"reason"}, with "op", the op it is about as an index into the file's ops (ops: the unit's file indexes), when it is
+    about one op, and for selector_count_changed "matched_before" and "matched_after", the elements the op's selector
+    matched before and after the unit applied. None without a mismatch."""
+    if mismatch is None:
+        return None
+    out = {"reason": str(mismatch.reason)}
+    if mismatch.op_index is not None:
+        out["op"] = ops[mismatch.op_index]
+    if mismatch.matched_before is not None:
+        out.update(matched_before=mismatch.matched_before, matched_after=mismatch.matched_after)
+    return out
+
+
 @dataclass(frozen=True)
 class Unit:
-    """One unit of a file's ops as Galaxy's engine evaluated it."""
+    """One unit of a file's ops as Galaxy's engine evaluated it, or the units of several kinds combined (file_unit)."""
 
-    kind: str | None  # None for a mixed file's ops as one unit (mixed_file_as_one_unit)
+    kind: str | None  # None for the whole file
     ops: tuple[int, ...]  # the unit's ops (those needed_from lets run), as indexes into the file's ops
     bodies: tuple  # their op bodies (Galaxy's model)
-    root: etree._Element  # the tree the unit is evaluated on
-    result: G.UnitResult | None  # None when needed_from gates out every op of the unit
-
-    @property
-    def state(self):
-        return G.engine.SKIPPED if self.result is None else self.result.state
-
-    @property
-    def patched(self):
-        """The patched tree's root element when the unit applied, else None."""
-        tree = self.result.tree if self.result is not None else None
-        return tree.getroot() if tree is not None else None
+    root: etree._Element | None  # the tree the unit is evaluated on (the whole file: the unpatched tool)
+    state: str  # applied, already_applied, mismatch or skipped; absent for a kind the file has no ops of
+    mismatch: dict | None  # mismatch_entry of its mismatch
+    patched: etree._Element | None  # the patched tree's root element when the unit (or a unit of the file) applied
 
 
 def galaxy_units(data, root, galaxy_series=None, tool_dir=None):
@@ -100,43 +107,60 @@ def galaxy_units(data, root, galaxy_series=None, tool_dir=None):
     )
     units = []
     for evaluated in evaluation.units:
-        bodies = tuple(patch.ops[i].body for i in evaluated.ops)
-        units.append(Unit(evaluated.kind, tuple(evaluated.ops), bodies, root, evaluated.result))
-        root = units[-1].patched if units[-1].patched is not None else root
+        ops, result = tuple(evaluated.ops), evaluated.result
+        bodies = tuple(patch.ops[i].body for i in ops)
+        state = G.engine.SKIPPED if result is None else result.state
+        mismatch = mismatch_entry(result.mismatch, ops) if result is not None else None
+        patched = result.tree.getroot() if result is not None and result.tree is not None else None
+        units.append(Unit(evaluated.kind, ops, bodies, root, state, mismatch, patched))
+        root = patched if patched is not None else root
     return units
 
 
-def mixed_file_as_one_unit(data, root, galaxy_series=None):
-    """Deep lint's reading of a mixed file on a content without kind, and at an upstream merge without kind: every op
-    of the file that needed_from lets run as ONE unit, in file order, evaluated by Galaxy's engine (evaluate_unit).
-    Galaxy loads a mixed file one unit per kind instead (galaxy_units), each on the tree the ones before it leave; which
-    reading deep lint keeps isn't decided yet (file_unit calls this function, the one place to switch)."""
-    patch = galaxy_patch(data)
-    ops = patch.ops or []
-    active = tuple(i for i, op in enumerate(ops) if G.engine.series_satisfied(patch.op_needed_from(op), galaxy_series))
-    bodies = tuple(ops[i].body for i in active)
-    result = G.engine.evaluate_unit(etree.ElementTree(root), bodies) if active else None
-    return Unit(None, active, bodies, root, result)
+def combined_state(states):
+    """One state for a file's units: skipped if every unit is, else mismatch if one is, else applied if one is, else
+    already_applied."""
+    states = [s for s in states if s != G.engine.SKIPPED]
+    if not states:
+        return G.engine.SKIPPED
+    for state in (G.engine.MISMATCH, G.engine.APPLIED):
+        if state in states:
+            return state
+    return G.engine.ALREADY_APPLIED
 
 
-def file_unit(data, root, kind=None, galaxy_series=None, tool_dir=None):
-    """The unit evaluate_file reports on: with kind, that kind's unit of a mixed file, on the tree the units before it
-    leave; without kind, a mixed file's ops as one unit (mixed_file_as_one_unit); another file's one unit."""
-    if data.get("kind") != spec.MIXED:
-        return galaxy_units(data, root, galaxy_series, tool_dir)[0]
-    if kind is None:
-        return mixed_file_as_one_unit(data, root, galaxy_series)
-    unit = next((u for u in galaxy_units(data, root, galaxy_series, tool_dir) if u.kind == kind), None)
-    if unit is None:
-        raise ValueError(f"the file has no {kind} ops")
-    return unit
+def file_unit(data, units, kind=None):
+    """The unit a content is judged by, from the file's units (galaxy_units): with kind (an authored content's kind, or
+    a mixed file's upstream entry's), that kind's unit, with state "absent" when the file has no ops of that kind;
+    without kind (or with the file's own kind), the whole file: its one unit, or for a file of several kinds Galaxy's
+    units each on the tree the ones before it leave, combined (combined_state, with the first mismatching unit's
+    mismatch, and the tree Galaxy loads). Deep lint (authored contents and merges), the report and check read a content
+    through this one function."""
+    if kind is not None and kind != data.get("kind"):
+        unit = next((u for u in units if u.kind == kind), None)
+        if unit is None:
+            return Unit(kind, (), (), units[0].root if units else None, "absent", None, None)
+        return unit
+    if len(units) == 1:
+        return units[0]
+    mismatch = next((u.mismatch for u in units if u.state == G.engine.MISMATCH), None)
+    patched = next((u.patched for u in reversed(units) if u.patched is not None), None)
+    return Unit(
+        None,
+        tuple(i for u in units for i in u.ops),
+        tuple(b for u in units for b in u.bodies),
+        units[0].root,
+        combined_state([u.state for u in units]),
+        mismatch,
+        patched,
+    )
 
 
 def loaded_root(data, root, galaxy_series=None):
     """The tool Galaxy loads from root: every unit of the file that applies applied, each on the tree the ones before
     it leave; root itself when none applies."""
-    units = galaxy_units(data, root, galaxy_series)
-    return next((u.patched for u in reversed(units) if u.patched is not None), root)
+    patched = file_unit(data, galaxy_units(data, root, galaxy_series)).patched
+    return root if patched is None else patched
 
 
 def loaded_root_without_compat(data, root):
@@ -169,23 +193,16 @@ def checked_contents(data):
     return [a for a in authored if isinstance(a, dict) and a.get("kind") in spec.CHECKED_KINDS]
 
 
-def _start_tag_at(root, path):
-    """The start tag of the element at path (lxml's getpath of an element in root's tree, as Galaxy's CheckHit gives
-    it); the path itself when it doesn't name one element."""
-    found = root.getroottree().xpath(path)
-    return engine.start_tag(found[0]) if len(found) == 1 and isinstance(found[0], etree._Element) else path
-
-
 def check_outcome(root, check):
     """(passes, what to show) for one check (an entry of a file's checks) on root, evaluated by Galaxy
     (evaluate_check, docs/format.md#checks). What it shows is what the outcome rests on: for an absent check what it
     finds (it fails on that), for a present check what it finds (it passes on that), or, for a present check with within
     that fails, the elements of within under which it finds nothing. A find is the text the pattern matches, or, without
-    a pattern, the element itself, as its start tag."""
+    a pattern, the element itself, as engine.show_element names it (its path and start tag)."""
     evaluation = G.evaluate_check(root, G.model.PatchCheck.model_validate(check))
     if evaluation.unmatched_within:
-        return False, [_start_tag_at(root, path) for path in evaluation.unmatched_within]
-    shown = [hit.match if hit.match is not None else _start_tag_at(root, hit.path) for hit in evaluation.hits]
+        return False, [engine.show_element(root, path) for path in evaluation.unmatched_within]
+    shown = [hit.match if hit.match is not None else engine.show_element(root, hit.path) for hit in evaluation.hits]
     return evaluation.passed, shown
 
 
@@ -240,21 +257,22 @@ def guard_proof(check, patched):
 
 
 def evaluate_file(data, root, tool_path=None, galaxy_series=None, with_model=True, kind=None):
-    """Evaluate a patch file on an expanded tool root with Galaxy's engine, for the unit file_unit gives: its state
-    (applied, already_applied, mismatch or skipped); for a mismatch, why (Galaxy's UnitMismatch, its op numbered in the
-    file); whether an op reaches into requirements; and, with with_model where the unit applied, how the parameter
-    model compares, same or unknown (compare_parameter_models; Galaxy's unit doesn't apply when it changes). Galaxy's
-    applied is idempotent, with every selector matching as many elements after as before: each is a mismatch reason."""
+    """Evaluate a patch file on an expanded tool root with Galaxy's engine, for the unit file_unit gives (the whole
+    file without kind): its state (applied, already_applied, mismatch or skipped) and, for a mismatch, why (Galaxy's
+    UnitMismatch, its op numbered in the file: mismatch_entry); each unit's state, ops and mismatch (kinds); whether an
+    op reaches into requirements; and, with with_model where the unit applied, how the parameter model compares, same
+    or unknown (compare_parameter_models; Galaxy's unit doesn't apply when it changes). Galaxy's applied is idempotent,
+    with every selector matching as many elements after as before: each is a mismatch reason."""
     tool_dir = os.path.dirname(os.path.abspath(tool_path)) if tool_path else None
-    unit = file_unit(data, root, kind, galaxy_series, tool_dir)
+    units = galaxy_units(data, root, galaxy_series, tool_dir)
+    unit = file_unit(data, units, kind)
     res = {"state": unit.state}
-    mismatch = unit.result.mismatch if unit.result is not None else None
-    if mismatch is not None:
-        res["mismatch"] = {"reason": str(mismatch.reason)}
-        if mismatch.op_index is not None:
-            res["mismatch"]["op"] = unit.ops[mismatch.op_index]
-        if mismatch.matched_before is not None:
-            res["mismatch"].update(matched_before=mismatch.matched_before, matched_after=mismatch.matched_after)
+    if unit.mismatch is not None:
+        res["mismatch"] = unit.mismatch
+    res["kinds"] = {
+        u.kind: {"state": u.state, "ops": list(u.ops), **({"mismatch": u.mismatch} if u.mismatch else {})}
+        for u in units
+    }
     patched = unit.patched
     tree = unit.root if patched is None else patched
     res["touches_requirements"] = any(engine.touches_requirements(tree, body) for body in unit.bodies)
@@ -264,6 +282,33 @@ def evaluate_file(data, root, tool_path=None, galaxy_series=None, with_model=Tru
             res["param_model"] = str(G.compare_parameter_models(before, after))
         res["_patched"] = patched
     return res
+
+
+def mismatch_message(mismatch):
+    """How deep lint words a unit that applied but broke one of Galaxy's unit rules (mismatch: mismatch_entry, its op
+    numbered in the file); None for any other mismatch, which deep lint words by its state."""
+    reason = (mismatch or {}).get("reason")
+    if reason == str(G.MismatchReason.NOT_IDEMPOTENT):
+        return f"apply is not idempotent: op {mismatch['op']} doesn't read as applied after patching"
+    if reason == str(G.MismatchReason.SELECTOR_COUNT_CHANGED):
+        return (
+            f"op {mismatch['op']} matches a different node count after patching"
+            f" ({mismatch['matched_before']} before, {mismatch['matched_after']} after)"
+        )
+    if reason == str(G.MismatchReason.PARAMETER_MODEL_CHANGED):
+        return "parameter model changed after patching"
+    return None
+
+
+# Galaxy's mismatch reasons for a unit whose ops applied but broke one of its rules (check and apply exit 3)
+UNIT_RULES = tuple(
+    str(r)
+    for r in (
+        G.MismatchReason.NOT_IDEMPOTENT,
+        G.MismatchReason.SELECTOR_COUNT_CHANGED,
+        G.MismatchReason.PARAMETER_MODEL_CHANGED,
+    )
+)
 
 
 # ---- the collection ---------------------------------------------------------------------------
@@ -286,9 +331,39 @@ def collection_digest(collection_root):
 
 def key_for_path(path, collection_root):
     """The key Galaxy's collection walk gives the patch file at path (key_for_path), a tuple; None for a path it
-    doesn't read as a patch file."""
-    rel = os.path.relpath(os.path.abspath(path), os.path.abspath(collection_root))
-    return G.key_for_path(rel.replace(os.sep, "/"))
+    doesn't read as a patch file (why_not_a_key says why)."""
+    return G.key_for_path(collection_rel(path, collection_root))
+
+
+def collection_rel(path, collection_root):
+    """path relative to the collection root, with "/" separators, as Galaxy's walk names a file."""
+    return os.path.relpath(os.path.abspath(path), os.path.abspath(collection_root)).replace(os.sep, "/")
+
+
+# Galaxy's walk reserves these local tool ids for its own tools (collection.REFUSED_LOCAL_PREFIXES)
+_RESERVED_LOCAL = ("CONVERTER_", "__")
+
+
+def why_not_a_key(rel):
+    """Why Galaxy's walk doesn't key the file at rel (relative to the collection root, "/" separators; key_for_path gives
+    None), in lint's words: Galaxy's key_for_path doesn't return its reason."""
+    parts = rel.split("/")
+    if rel.endswith(".exclusions.yml"):
+        return "an exclusions file, not a patch file"
+    if parts[1:2] == [G.keys.LOST_AND_FOUND]:
+        return f"Galaxy never reads patches/{G.keys.LOST_AND_FOUND}/"
+    local = parts[1:2] == [G.keys.LOCAL]
+    depth = 4 if local else 5  # patches/_local/<tool_id>/<version>.yml, patches/<owner>/<repo>/<tool_id>/<version>.yml
+    if len(parts) not in (depth, depth + 1):
+        return "it isn't patches/<owner>/<repo>/<tool_id>/<version>.yml or patches/_local/<tool_id>/<version>.yml"
+    bad = next((p for p in parts[1 : depth - 1] if not G.keys.is_valid_segment(p)), None)
+    if bad is not None:
+        return f"{bad!r} isn't a key segment (empty, or hidden)"
+    if local and parts[2].startswith(_RESERVED_LOCAL):
+        return "no keys for Galaxy-bundled tools (converters, __internal__ tools)"
+    if len(parts) == depth + 1:
+        return "an override, @<changeset>.yml, is for a Tool Shed tool, named by a changeset of 12 or 40 hex digits"
+    return "Galaxy's walk doesn't read it"
 
 
 def _scalar_spans(node):
@@ -891,10 +966,12 @@ def lint_comments(text):
     return errs
 
 
-def lint_key(key):
-    """A file's key (key_for_path; None when Galaxy doesn't read the path as a patch file): the version is path-safe."""
+def lint_key(key, rel=None):
+    """A file's key (key_for_path; None when Galaxy doesn't read the path as a patch file, rel then saying why: why_not_a_key):
+    the version is path-safe."""
     if key is None:
-        return ["path is not a key Galaxy reads (docs/format.md#keys-and-paths)"]
+        why = why_not_a_key(rel) if rel is not None else "Galaxy's walk doesn't read it"
+        return [f"path is not a key Galaxy reads: {why} (docs/format.md#keys-and-paths)"]
     v = key[-1]
     return [] if _VERSION_SAFE.match(v) and v not in (".", "..") else [f"version not path-safe: {v}"]
 
@@ -967,18 +1044,10 @@ class Contents:
 
 def _check_applied(where, r):
     """The problem with a content the file was authored against, or None: the state Galaxy's engine gives (evaluate_file),
-    worded by its mismatch reason where lint has its own message for it."""
-    mismatch = r.get("mismatch") or {}
-    reason = mismatch.get("reason")
-    if reason == G.MismatchReason.NOT_IDEMPOTENT:
-        return f"{where}: apply is not idempotent: op {mismatch['op']} doesn't read as applied after patching"
-    if reason == G.MismatchReason.SELECTOR_COUNT_CHANGED:
-        return (
-            f"{where}: op {mismatch['op']} matches a different node count after patching"
-            f" ({mismatch['matched_before']} before, {mismatch['matched_after']} after)"
-        )
-    if reason == G.MismatchReason.PARAMETER_MODEL_CHANGED:
-        return f"{where}: parameter model changed after patching"
+    worded by the unit rule its ops break where they apply but break one (mismatch_message)."""
+    rule = mismatch_message(r.get("mismatch"))
+    if rule is not None:
+        return f"{where}: {rule}"
     if r["state"] != G.engine.APPLIED:
         return f"{where}: {r['state']}, expected applied"
     if r["touches_requirements"]:
@@ -1017,6 +1086,7 @@ def deep_lint(data, contents, record=None):
             errs += checks_authored_problems(where, data, root)
     for u in data.get("upstream") or []:
         want = u.get("merge_state", G.engine.ALREADY_APPLIED)
+        # a mixed file's entry is judged by its kind's unit (file_unit); another file's by the whole file
         kind = u.get("kind") if data.get("kind") == spec.MIXED else None
         merge_paths = sorted({path for repo, path in paths if repo == u["repo"]})
         if not merge_paths:
@@ -1128,8 +1198,9 @@ def _check_message(where, data, i, rule, shown):
 
 
 def _evaluation(role, contents, repo, commit, path, expected, r, kind=None):
-    """One deep-lint evaluation as lint --report records it: which content, the state expected and found there, why a
-    mismatch is one, and the checks made on applied content (Galaxy's applied is idempotent, with stable selectors)."""
+    """One deep-lint evaluation as lint --report records it: which content, the state expected and found there (the
+    state of the unit file_unit judges), why a mismatch is one (mismatch_entry), and on applied content the parameter
+    model (on a content the file was authored against) and whether an op reaches into requirements."""
     out = {
         "role": role,
         "repo": repo,
@@ -1143,7 +1214,6 @@ def _evaluation(role, contents, repo, commit, path, expected, r, kind=None):
     if "mismatch" in r:
         out["mismatch"] = r["mismatch"]
     if r["state"] == G.engine.APPLIED:
-        out.update(idempotent=True, unstable_selectors=[])
         out.update({k: r[k] for k in ("param_model", "touches_requirements") if k in r})
     return out
 
@@ -1164,7 +1234,8 @@ def lint_collection(collection_root, contents=None, report=None):
             with open(p, encoding="utf-8") as f:
                 text = f.read()
             data = yaml.safe_load(text)
-            errs = lint_key(key) + lint_patch(data) + lint_comments(text) + patch_yaml.layout_problems(text)
+            errs = lint_key(key, collection_rel(p, collection_root)) + lint_patch(data) + lint_comments(text)
+            errs += patch_yaml.layout_problems(text)
             if contents is not None and not errs:
                 record = [] if report is not None else None
                 try:
@@ -1185,25 +1256,31 @@ def lint_collection(collection_root, contents=None, report=None):
                 problems[os.path.relpath(os.path.join(d, f), collection_root)] = [
                     "only .yml files belong under patches/"
                 ]
-    cpath = os.path.join(collection_root, "collection.yml")
-    with open(cpath) as f:
+    cerrs = collection_problems(collection_root)
+    if cerrs:
+        problems["collection.yml"] = cerrs
+    return n, problems
+
+
+def collection_problems(collection_root):
+    """Lint of collection.yml: its keys, format_version 1, a CalVer version, and a digest that is Galaxy's
+    (collection_digest). A collection.yml whose format_version isn't 1 is reported once, as that (Galaxy can't read it
+    either); one Galaxy can't read for another reason is reported with Galaxy's error, as no digest can be computed."""
+    with open(os.path.join(collection_root, "collection.yml")) as f:
         c = yaml.safe_load(f)
     cerrs = []
     if not isinstance(c, dict) or set(c) != spec.COLLECTION_KEYS:
         cerrs.append(f"keys must be {sorted(spec.COLLECTION_KEYS)}")
-    elif c["format_version"] != spec.FORMAT_VERSION:
-        cerrs.append("format_version must be 1")
-    elif not re.fullmatch(r"\d{4}\.\d{2}\.\d{2}", str(c["version"])):
+    if not isinstance(c, dict) or c.get("format_version") != spec.FORMAT_VERSION:
+        return [*cerrs, f"format_version must be {spec.FORMAT_VERSION}"]
+    if not re.fullmatch(r"\d{4}\.\d{2}\.\d{2}", str(c.get("version"))):
         cerrs.append("version must be a CalVer date YYYY.MM.DD (quoted)")
-    if isinstance(c, dict):
-        try:
-            if c.get("digest") != collection_digest(collection_root):
-                cerrs.append("digest is stale (run make digest)")
-        except G.CollectionError as e:
-            cerrs.append(f"Galaxy can't read the collection, so lint can't compute its digest: {e}")
-    if cerrs:
-        problems["collection.yml"] = cerrs
-    return n, problems
+    try:
+        if c.get("digest") != collection_digest(collection_root):
+            cerrs.append("digest is stale (run make digest)")
+    except G.CollectionError as e:
+        cerrs.append(f"Galaxy can't read the collection, so lint can't compute its digest: {e}")
+    return cerrs
 
 
 def _repos(pairs):
@@ -1272,24 +1349,48 @@ def main(argv=None):
     if errs:
         print("lint:", errs, file=sys.stderr)
         return 2
-    root = expand(args.tool)
+    try:
+        root = expand(args.tool)
+    except FileNotFoundError as e:
+        print(
+            f"expand: {args.tool} needs {e.filename or e}, which is missing (or links to a missing file): add the "
+            "directory that holds it (for example a shared macros/ directory) next to the tool, as in the repository",
+            file=sys.stderr,
+        )
+        return 4
     res = evaluate_file(data, root, args.tool, args.galaxy_series)
     patched = res.pop("_patched", None)
-    res["expanded_sha256"] = hashlib.sha256(etree.tostring(root, method="c14n")).hexdigest()
-    print(json.dumps(res, indent=1))
-    if args.cmd == "apply":
-        if patched is None:
-            print(f"not applied: {res['state']}", file=sys.stderr)
-            return 1
+    out = check_report(res, hashlib.sha256(etree.tostring(root, method="c14n")).hexdigest())
+    print(json.dumps(out, indent=1))
+    if args.cmd == "apply" and patched is not None:
         with open(args.output, "wb") as f:
             f.write(etree.tostring(patched, xml_declaration=True, encoding="utf-8"))
-    if res.get("mismatch", {}).get("reason") in (
-        G.MismatchReason.NOT_IDEMPOTENT,
-        G.MismatchReason.SELECTOR_COUNT_CHANGED,
-    ):
-        print("selectors must match the same node count after patching and apply must be idempotent", file=sys.stderr)
+    return exit_code(args.cmd, out, patched)
+
+
+def check_report(res, sha256):
+    """check's JSON from evaluate_file's result: state and mismatch, the whole file's (file_unit); each unit's state,
+    the ops it evaluated (file indexes) and its mismatch (kinds); whether an op reaches into requirements; the parameter
+    model once a unit applied; and the tool's expanded_sha256."""
+    out = {k: res[k] for k in ("state", "mismatch", "kinds", "touches_requirements", "param_model") if k in res}
+    out["expanded_sha256"] = sha256
+    return out
+
+
+def exit_code(cmd, out, patched):
+    """check's and apply's exit status (docs/format.md#check-and-apply), from check_report's out: 0 when the file is
+    applied, already_applied or skipped (apply: when it applied, and the patched tool was written); 3 when it is a
+    mismatch because applied ops break one of Galaxy's unit rules (not idempotent, a selector matching another number
+    of elements, a changed parameter model); else 1 (apply: also when nothing applied)."""
+    state, mismatch = out["state"], out.get("mismatch") or {}
+    if mismatch.get("reason") in UNIT_RULES:
+        print(f"the ops apply but break a unit rule: {mismatch_message(mismatch)}", file=sys.stderr)
         return 3
-    return 0 if res["state"] in (G.engine.APPLIED, G.engine.ALREADY_APPLIED, G.engine.SKIPPED) else 1
+    if cmd == "apply" and patched is None:
+        print(f"not applied: {state}", file=sys.stderr)
+        return 1
+    ok = (G.engine.APPLIED,) if cmd == "apply" else (G.engine.APPLIED, G.engine.ALREADY_APPLIED, G.engine.SKIPPED)
+    return 0 if state in ok else 1
 
 
 if __name__ == "__main__":

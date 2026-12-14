@@ -2,8 +2,10 @@
 evaluates ops and evaluates checks (tools/checker.py: evaluate_file, check_outcome).
 
 Left here: how format lint reads a raw op or check (unpack, unpack_check, OpError), deep lint's requirement rule, which
-reads the tree (touches_requirements), and how deep-lint messages show an element (start_tag).
+reads the tree (touches_requirements), and how deep-lint messages show an element (start_tag, show_element).
 """
+
+from lxml import etree
 
 import galaxy_patches as G
 import spec
@@ -47,3 +49,12 @@ def start_tag(el):
     """An element's start tag, as <tag a="v"> with its attributes in document order: how a check shows an element."""
     attrs = "".join(f' {k}="{v}"' for k, v in el.attrib.items())
     return f"<{el.tag}{attrs}>"
+
+
+def show_element(root, path):
+    """How a check names an element: its path in root's tree (a CheckHit's path, lxml's getpath) and its start tag,
+    as `/tool/inputs/param[2] <param name="x" sanitize="False">`; the path alone when it doesn't name one element."""
+    found = root.getroottree().xpath(path)
+    if len(found) != 1 or not isinstance(found[0], etree._Element):
+        return path
+    return f"{path} {start_tag(found[0])}"
