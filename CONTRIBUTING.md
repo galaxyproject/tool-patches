@@ -56,7 +56,7 @@ make lint
    .venv/bin/python -I -B tools/checker.py check --galaxy-series 26.0 PATCH TOOL.xml   # "state": "skipped"
    ```
 
-   `check` exits 3 when apply isn't idempotent or a selector matches a different number of nodes after patching.
+   `check` exits 3 when the ops apply but aren't idempotent, a selector matches a different number of nodes after patching, or the parameter model changes (a parameter's `help` or `label` counts: leave them as they are); [Check and apply](docs/format.md#check-and-apply) lists every exit status.
 5. **Update `collection.yml`**: set `version` to today's date (`"YYYY.MM.DD"`) and `digest` to the output of `make digest`.
 6. **Run `make lint` and `make lint-deep`**. Deep lint needs a clone of each content repository your files name ([docs/format.md](docs/format.md#lint)); both end with `N files, 0 with problems`.
 7. **Update the table** in [docs/compat.md](docs/compat.md#the-patches), and the notes under it when a new Galaxy change is involved.

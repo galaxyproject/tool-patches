@@ -20,7 +20,7 @@ Galaxy reads `collection.yml` and `patches/` only, once per process at startup.
 `collection.yml` has exactly the keys `name`, `version`, `format_version` and `digest`.
 
 - `version` is a quoted CalVer date, `"YYYY.MM.DD"`. Set it to the current date in any commit that changes a file under `patches/`. Commits on the same day share one version. Changes to docs or tools alone don't bump it.
-- `digest` is the digest Galaxy computes for the collection: a sha256 over every patch file Galaxy reads under `patches/` (exclusions files and `_lost_and_found/` left out), in path order: for each file, the path relative to the repository root, a NUL byte, and the raw sha256 of the file's bytes; then a NUL byte, `codes.yml`, a NUL byte and the hex sha256 of `codes.yml` (empty, as this collection has none). `make digest` prints the current value, from Galaxy's own code; lint reports `digest is stale` when the stored one differs. Galaxy doesn't read this field: it is there so that a reviewer sees every change to `patches/` reflected in `collection.yml`.
+- `digest` is the digest Galaxy computes for the collection: a sha256 over every patch file Galaxy reads under `patches/` (exclusions files and `_lost_and_found/` left out), in path order: for each file, the path relative to the repository root, a NUL byte, and the raw sha256 of the file's bytes; then a NUL byte, `codes.yml`, a NUL byte and the hex sha256 of `codes.yml` (empty, as this collection has none). `make digest` prints the current value, from Galaxy's own code; lint reports `digest is stale (run make digest)` when the stored one differs, and `Galaxy can't read the collection, so lint can't compute its digest: <Galaxy's error>` when Galaxy can't read `collection.yml` (a `format_version` other than 1 is reported once, as that). Galaxy doesn't read this field: it is there so that a reviewer sees every change to `patches/` reflected in `collection.yml`.
 
 <a id="kinds"></a>
 ## Kinds
@@ -30,7 +30,7 @@ Galaxy reads `collection.yml` and `patches/` only, once per process at startup.
 | `compat` | in this collection | keeps an older tool version working after a Galaxy release changed behaviour it relied on. Gated on that release series by `needed_from` | always `identical` |
 | `security` | forthcoming | backports a security fix, usually one upstream merged into a later version, to tool versions that are already installed, without changing their version strings. Where a version can't be patched, the file carries an `advisory` instead | any level: the fix may have to change what some jobs do |
 | `python2to3` | forthcoming | rewrites the Python 2 code in a tool's Cheetah templates (the command, or a named template configfile) as Python 3, so Galaxy doesn't have to convert it when it renders the template, and static review can read it. Only `replace_text` ops on those templates, and no `needed_from` or `galaxy_change` | always `identical`, proven for each template |
-| `mixed` | forthcoming | ops of two or more kinds in one file. Each kind is evaluated, applied and reported on its own, python2to3 first, then security, then compat, each on the result of the ones before; a `mismatch` of one kind doesn't block another | the file's level describes its security ops; its compat and python2to3 ops are `identical` |
+| `mixed` | forthcoming | ops of two or more kinds in one file. Each kind is evaluated, applied and reported on its own, python2to3 first, then security, then compat, each on the result of the ones before; a `mismatch` of one kind doesn't block another. Lint reads the whole file by those units ([Mixed files](#mixed-files)) | the file's level describes its security ops; its compat and python2to3 ops are `identical` |
 
 ## Keys and paths
 
@@ -190,7 +190,7 @@ checks:
 
 **Evaluation.**
 
-- An `absent` check fails when its `pattern` is found in the text of any element its `path` matches, and passes otherwise, including when the path matches no element. Without a `pattern`, it fails when its path matches any element, and passes when it matches none. What it shows for a failure is the text its pattern matches or, without a pattern, the start tag of each element its path matches.
+- An `absent` check fails when its `pattern` is found in the text of any element its `path` matches, and passes otherwise, including when the path matches no element. Without a `pattern`, it fails when its path matches any element, and passes when it matches none. What it shows for a failure is the text its pattern matches or, without a pattern, each element its path matches, named by its path in the tool and its start tag (`/tool/inputs/param[2]/sanitizer <sanitizer sanitize="False">`). A `present` check with `within` that fails names each element of `within` without a match the same way.
 - A `present` check passes when some element its `path` matches has text in which its `pattern` is found, or, without a `pattern`, when its path matches any element. It fails otherwise, including when the path matches no element.
 - A `present` check with `within` passes when **every** element `within` selects has such a match of `path` (and `pattern`) under it, and also when `within` selects nothing. It fails when one of them has none. `within: .//param[@type='text']` with `path: validator` asks for a validator on every text parameter; `within: .//param[@name='sample_name']` asks for one where that parameter exists, and passes where a later version drops it.
 - A `present` check reads a parameter's first `<sanitizer>` only. Galaxy reads a parameter's sanitizer as its first `<sanitizer>` child and ignores any later one, so a guard found in a second sanitizer would pass the check while Galaxy doesn't apply it. Each step of a `present` check's `path` or `within` whose tag is `sanitizer` takes `[1]` as its first predicate: `sanitizer[1][@invalid_char='']` is the first sanitizer when it has that attribute (written the other way round, `sanitizer[@invalid_char=''][1]` would be the first sanitizer that has it in XPath; with `[1]` first, the reading doesn't depend on the selector engine), and `.//sanitizer[1]/valid` reaches only first sanitizers' `valid`. Lint refuses another spelling. `absent` checks, such as the switch checks above, read every sanitizer, the stricter reading.
@@ -222,7 +222,7 @@ The collection's own metadata about the file, last in the file. Galaxy reads the
 | `repo` | the content repository, `owner/name` |
 | `commit` | the full sha, 40 lowercase hex digits |
 | `path` | the tool's path in the repository, relative to its root |
-| `kind` | `security`, `compat` or `python2to3`; only in a `mixed` file, which lint accepts once this collection takes mixed files. The content is then checked for that kind's ops only; without `kind`, for the whole file |
+| `kind` | `security`, `compat` or `python2to3`; only in a `mixed` file, which lint accepts once this collection takes mixed files. The content is then checked for that kind's ops only; without `kind`, for the whole file, read by its units ([Mixed files](#mixed-files)) |
 
 The keys are written in that order. The shared format also has Tool Shed entries (`tool_shed`, a changeset of the key's own Tool Shed repository, and `path`); this collection's contents are git commits, so lint refuses them here.
 
@@ -378,7 +378,10 @@ Three properties hold wherever a file is `applied`: Galaxy reads a patch that br
 
 - **Idempotence.** Every op classifies as POST on the patched tree, so evaluating it again gives `already_applied`.
 - **Selector invariance.** Every `path`/`parent` matches the same number of nodes before and after patching, or fixed content would report `mismatch` instead of `already_applied`.
-- **The same parameter model.** The patched tool's parameters, validators and sanitizers aside, are the unpatched tool's, unless Galaxy can't build the unpatched tool's model (deep lint reports that as `unknown`).
+- **The same parameter model.** The patched tool's parameters, validators and sanitizers aside, are the unpatched tool's, unless Galaxy can't build the unpatched tool's model (deep lint reports that as `unknown`). A parameter's `help` and `label` are part of the model Galaxy compares: a unit that changes either (say, a fix that adds a validator and rewords the help to say what it accepts) reads as a changed parameter model, a `mismatch` that Galaxy refuses at load. Leave `help` and `label` as they are.
+
+<a id="mixed-files"></a>
+**Mixed files.** A `mixed` file is evaluated one unit per kind, as above: python2to3 ops, then security, then compat, each unit on the tree the units before it leave, with `needed_from` gating its compat ops; only a unit that applies changes the tree. A content the file was written for without a `kind`, and an `upstream` entry without a `kind`, is judged by the whole file, read from those units (`checker.file_unit`): `skipped` when every unit is; else `mismatch` when one is, with the first mismatching unit's reason; else `applied` when one is; else `already_applied`. So a file whose security op is already there and whose compat op applies is `applied`, and a compat op may anchor on a security op's output. With a `kind`, a content or entry is judged by that kind's unit alone. `checker.py check`, `lint --deep` and its `--report` read a file this one way.
 
 Fragments are parsed without resolving entities. An inserted element takes the indentation of the sibling before it, or of its parent's first child, only when that is white space.
 
@@ -388,7 +391,7 @@ Fragments are parsed without resolving entities. An inserted element takes the i
 `make lint` runs ruff and mypy on `tools/`, then `tools/checker.py lint`, which reads the repository only. It prints one line per problem, as `<path>: <message>`, then `N files, M with problems`, and exits 1 when there are problems. It checks:
 
 - **collection.yml**: exactly the four keys, `format_version: 1`, a CalVer `version`, and a current `digest`.
-- **Paths**: every file under `patches/` is a `.yml` key as in [Keys and paths](#keys-and-paths), with a path-safe version.
+- **Paths**: every file under `patches/` is a `.yml` key as in [Keys and paths](#keys-and-paths), with a path-safe version; for a path Galaxy's walk doesn't read (Galaxy's `key_for_path`), lint says why.
 - **Fields**: the [top-level fields](#top-level-fields), their types and order, `kind: compat`, `reproducibility: identical` with a `reproducibility_reason` (below the [proposed level](#security-the-fix-may-change-what-jobs-do)), a quoted `needed_from`, well-formed `galaxy_change` and [`upstream`](#upstream) entries, and a [`provenance`](#provenance) with full commit shas.
 - **Ops**: exactly one op type with exactly its fields, an exact positive `occurrences`, `old != new`, parsable selectors (every tag name a selector names, in predicates such as `[valid]` too, and every attribute name a predicate tests, one lxml accepts; no `!=`, which lxml's ElementPath doesn't support and with which it matches nothing; no white space outside a quoted predicate value, so `[@name='x']`, not `[@name = 'x']`: lxml raises on `inputs/param x` only when it evaluates it; no `{` outside a quoted value, since tool XML has no namespaced names such as `{urn:x}param`) and fragments, no identity or requirement targets, a valid `position` (its `before:` or `after:` child path a selector held to the same rules, and not the parent itself, as `before:.` would be).
 - **Checks**: only in the files that may carry them ([checks](#checks); none in this collection today); a non-empty list, each check one `absent` key with `path` and `reason` and optionally `pattern`, or one `present` key with `path` and `reason` and optionally `within` and `pattern`, all strings; `within` (on `present` only) non-empty and, like `path`, a valid op selector, with the same name and `!=` rules; in a `present` check, each `sanitizer` step of `path` or `within` with `[1]` as its first predicate; `pattern`, when given, non-empty and a regular expression that compiles (lint prints Python's error); `reason` non-empty and not `TODO`; at least one `provenance.authored_against` content without `kind` or with `kind: security`, for deep lint to evaluate them on; [`provenance.open_upstream`](#open_upstream), when present, a non-empty, distinct, ascending list of indexes of the file's checks, in a file with a security `upstream` entry.
@@ -403,8 +406,19 @@ git clone --bare https://github.com/bgruening/galaxytools.git .clones/galaxytool
 make lint-deep
 ```
 
-`tools/checker.py lint --deep --report PATH` also writes, as JSON, each file's problems and every evaluation: the content (with its commit resolved to the full sha), the state expected and found there, why a `mismatch` is one (Galaxy's reason, and the op it is about, numbered in the file), and the checks made on applied content. Two reports compare runs, for example before and after a change to the tooling.
+`tools/checker.py lint --deep --report PATH` also writes, as JSON, each file's problems and every evaluation: the content (`role`, `repo`, `commit` resolved to the full sha, `path`, and `kind` when the entry has one), the state `expected` and `found` there (the state of the unit the content is judged by), `mismatch` for a mismatch (below), and on applied content `param_model` (on a content the file was written for) and `touches_requirements`. Two reports compare runs, for example before and after a change to the tooling: compare them file by file and evaluation by evaluation.
+
+A `mismatch` is `{"reason": ...}`, Galaxy's reason (`op_does_not_apply`, `no_longer_applies`, `not_idempotent`, `selector_count_changed`, `parameter_model_changed` or `script_guard`), with `op`, the op it is about numbered in the file, when it is about one op, and for `selector_count_changed` `matched_before` and `matched_after`, the elements the op's selector matched before and after the unit applied.
 
 `make test` runs the tests of the lint rules in `tests/`; CI runs them with `make lint`.
 
-`tools/checker.py check PATCH TOOL.xml [--galaxy-series YY.N]` evaluates one file against one tool and prints the result as JSON; `apply … -o OUT` also writes the patched expanded XML. Without `--galaxy-series`, every op is evaluated.
+<a id="check-and-apply"></a>
+`tools/checker.py check PATCH TOOL.xml [--galaxy-series YY.N]` evaluates one file against one tool and prints the result as JSON; `apply … -o OUT` also writes the patched expanded XML, the tool Galaxy loads, when a unit applied. Without `--galaxy-series`, every op is evaluated. The JSON has the whole file's `state` and, for a mismatch, its `mismatch` (as in the report); `kinds`, each unit's `state`, the `ops` it evaluated (numbered in the file) and its `mismatch`; `touches_requirements`; `param_model` once a unit applied; and `expanded_sha256`, the sha256 of the unpatched tool's canonical expanded XML. It exits with:
+
+| Exit | `check` | `apply` |
+|---|---|---|
+| 0 | `applied`, `already_applied` or `skipped` | `applied`; the patched tool is written |
+| 1 | any other state, such as a `mismatch` an op that doesn't apply makes | nothing applied (`already_applied`, `skipped` or a `mismatch`); a unit that applied in a mixed file is still written |
+| 2 | lint refuses the file | the same |
+| 3 | a `mismatch` because ops that apply break a unit rule: not idempotent, a selector that matches another number of elements, or a changed parameter model ([above](#how-a-file-is-evaluated)); stderr says which | the same; nothing of that unit is written |
+| 4 | the tool doesn't expand: a file it includes, such as a macro file, is missing | the same |
