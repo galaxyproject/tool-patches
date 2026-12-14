@@ -110,7 +110,7 @@ Galaxy accepts `provenance` and the upstream keys `dropped`, `variant` and `merg
 
 #25233 runs [`checks`](docs/format.md#checks) (at its head 6346d2327bb): both types, `within`, an optional `pattern` on both, the negate rule (on `present` checks only), checks gathered from every collection's file, and the state `exposed`, as a report only (the tool still loads). No file with `checks` goes into `main` until #25233 is merged and the maintainers say so.
 
-The tooling vendors Galaxy's patch package from #25233 and the tooling API branch on it ([`tools/_vendor/VENDORED.md`](tools/_vendor/VENDORED.md)). At the vendored commit, Galaxy refuses a later unit of a file that undoes an earlier one (`undoes_earlier_unit`), and its parameter-model comparison leaves out `help` and `label` ([How a file is evaluated](docs/format.md#how-a-file-is-evaluated)); `make lint-deep` reads files the same way.
+The tooling vendors Galaxy's patch package from #25233 and the tooling API branch on it ([`tools/_vendor/VENDORED.md`](tools/_vendor/VENDORED.md)). At the vendored commit, Galaxy refuses a later unit of a file that undoes an earlier one (`undoes_earlier_unit`), and its parameter-model comparison leaves out `help` and `label` ([How a file is evaluated](docs/format.md#how-a-file-is-evaluated)); `make lint-deep` reads files the same way. `make lint` reports Galaxy's own validation of each file, with Galaxy's messages and locations (`ops[0].replace_text: invalid selector 'command['`), and what Galaxy ignores or drops (`ignored by Galaxy: ...`); the rules it adds are this collection's own ([Lint](docs/format.md#lint) lists them).
 
 ## Tables of patches by kind
 
@@ -145,7 +145,7 @@ Leave `index.html` alone for a new page. Change it only to change the site as a 
 
 - Edit only `patches/`, `collection.yml`, the table of the kind you're adding to ([docs/compat.md](docs/compat.md)), and `docs/`, `tools/` or `tests/` when asked. Never hand-edit `digest`: run `make digest`.
 - Never edit `tools/_vendor/`: it is Galaxy's tool patch package, copied unchanged (`tools/_vendor/VENDORED.md`). Change Galaxy, then re-sync with `make vendor-sync GALAXY_REF=SHA`.
-- When you change `tools/`, run `make test` as well as `make lint`; a new lint rule gets a test in `tests/`.
+- When you change `tools/`, run `make test` as well as `make lint`; a new lint rule gets a test in `tests/`. A rule about the format itself belongs in Galaxy (`tools/galaxy_patches.py`); lint adds only this collection's own rules, and `make parity` checks that every other message lint reports is Galaxy's.
 - Write files exactly in the layout lint checks (field order, multi-line values as in [docs/format.md](docs/format.md#reading-multi-line-values)); `make lint` reports any difference.
 - Don't run code from the tool repositories you read; deep lint extracts them with `git archive` and only parses them.
 - Stop and ask when the fix would change outputs, touch requirements, or needs a kind other than `compat`.

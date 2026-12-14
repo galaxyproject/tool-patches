@@ -1,6 +1,6 @@
 # Patch file format
 
-This is the reference for `format_version: 1` as this collection uses it. `tools/checker.py lint` enforces it, with constants from `tools/spec.py`; the [Lint](#lint) section at the end lists the rules.
+This is the reference for `format_version: 1` as this collection uses it. Galaxy's tool patch package (`tools/galaxy_patches.py`) defines the format and validates it; `tools/checker.py lint` reports Galaxy's verdict with Galaxy's messages, then this collection's own rules, with constants from `tools/spec.py`; the [Lint](#lint) section at the end lists them.
 
 The format is shared with Galaxy's tool patch support (`lib/galaxy/tool_util/patches`). It defines four file kinds, `compat`, `security`, `python2to3` and `mixed` ([Kinds](#kinds)), plus optional fields such as `advisory` and [`checks`](#checks). This collection holds `kind: compat` files today, and lint accepts nothing else; security and python2to3 patches are coming. The fields, ops and lint rules below are the compat subset. [Reproducibility](#reproducibility) spells out what each kind may change about a job, and what Galaxy does with that, for every kind.
 
@@ -61,14 +61,14 @@ Everything a tool reads is a field: the contents a file was written for are in [
 <a id="top-level-fields"></a>
 ## Top-level fields
 
-Unknown keys are rejected. Files list the fields in this order (`spec.TOP_LEVEL_ORDER`), and lint reports a file that doesn't.
+A key Galaxy doesn't know is reported (Galaxy ignores it), and so is a field of Galaxy's format this collection doesn't take (`changes_requirements`, `fixes`, `script_sha256`, `advisory`). Files list the fields in this order (`spec.TOP_LEVEL_ORDER`), and lint reports a file that doesn't. A field is never written as null (YAML's `~`, or a key without a value): leave the key out.
 
 <a id="adding-fields"></a>
-**Adding a field.** Lint rejects keys it doesn't know. Galaxy, from the open pull request [galaxyproject/galaxy#25233](https://github.com/galaxyproject/galaxy/pull/25233) (carried to Galaxy's later branches; not yet in a release), loads a file strictly only where a mistake would change what it applies:
+**Adding a field.** Lint reports every key Galaxy ignores, `param_model` aside. Galaxy, from the open pull request [galaxyproject/galaxy#25233](https://github.com/galaxyproject/galaxy/pull/25233) (carried to Galaxy's later branches; not yet in a release), loads a file strictly only where a mistake would change what it applies:
 
 - **Strict:** the ops, the file's `kind` and `format_version`, and the fields that gate the ops (`needed_from`, `reproducibility`, `reproducibility_doc`), with the rules tying them to the ops. A file with an invalid one is skipped.
 - **Lenient:** an unknown key at the top level or inside an `upstream` or `galaxy_change` entry is ignored, with one warning per file naming what was left out. A wrongly typed `upstream`, `galaxy_change`, `reproducibility_reason` or `provenance` is dropped (of `upstream` and `galaxy_change`, only the bad entries), and named in the same warning. An unknown upstream `merge_state` reads as `mismatch`.
-- **Lint only:** rules about how a file is written, such as `reproducibility_reason` against the level, the `galaxy_change` rules and the shape of `upstream` entries. Galaxy enforced some of them when it loaded a file, until its lenient loading; this collection's lint carries those too ([Lint](#lint)).
+- **Lint only:** rules about how a file is written, such as `reproducibility_reason` against the level, one ref per `galaxy_change` entry and the shape of `upstream` entries. Galaxy enforced some of them when it loaded a file, until its lenient loading; this collection's lint carries those too ([Lint](#lint)). Lint also reports what Galaxy ignores or drops, so a file this collection holds loads without a warning.
 
 So **a new field that changes whether or how ops apply goes inside `ops`, where Galaxy is strict, or needs a `format_version` bump**: as a new top-level or entry key, an older Galaxy would ignore it as an unknown key and apply the ops anyway (Galaxy's patch file model says the same, from its commit 34cfd0f5145). Plain metadata, which no Galaxy decision reads, can be added freely (to `tools/spec.py` as well, for lint).
 
@@ -184,9 +184,9 @@ checks:
 | Key | Types | Rules |
 |---|---|---|
 | `within` | `present`, optional | the elements to check under: a selector, as `path` is; non-empty. With it, `path` is relative to each element `within` selects. Lint refuses it on `absent` |
-| `path` | both, required | the element(s) to read: a selector with the semantics of an op's `path` ([Ops](#ops)), on the macro-expanded tool. The check reads each matched element's own text, the text `replace_text` reads (lxml `.text`; an element without text reads as an empty string). Attribute predicates (`[@name='x']`) select elements, as in ops; nothing reads an attribute's value as text |
+| `path` | both, required | the element(s) to read: a selector with the semantics of an op's `path` ([Ops](#ops)), on the macro-expanded tool; not `''`. With a `pattern`, it can't select the tool root (`.`, `./.`, `inputs/..`; under `within`, read from each element `within` selects), whose own text is only the white space before its first child. The check reads each matched element's own text, the text `replace_text` reads (lxml `.text`; an element without text reads as an empty string). Attribute predicates (`[@name='x']`) select elements, as in ops; nothing reads an attribute's value as text |
 | `pattern` | both, optional | a Python regular expression, applied with `re.search` and no flags; inline flags such as `(?i)` are the author's business. It must be non-empty and compile |
-| `reason` | both, required | one sentence, what Galaxy shows when the check fails: the exposure, not how to exploit it. Non-empty, not `TODO` |
+| `reason` | both, required | one sentence, what Galaxy shows when the check fails: the exposure, not how to exploit it. Not blank, not `TODO` |
 
 **Evaluation.**
 
@@ -321,24 +321,26 @@ ops:
     occurrences: 1
 ```
 
-Ops run on the **macro-expanded** tool tree, never on raw files. Selectors (`path`, `parent`) are lxml ElementPath expressions evaluated with `findall` from the `<tool>` root; `.` or an empty string selects the root itself.
+Ops run on the **macro-expanded** tool tree, never on raw files. Selectors (`path`, `parent`) are lxml ElementPath expressions evaluated with `findall` from the `<tool>` root; `.` or an empty string selects the root itself. Galaxy's selector rules (`selector_problems`) hold for every selector, an op's, a `position`'s child path and a check's `path` and `within`: no white space or `{` outside a quoted predicate value, a selector lxml's ElementPath and Python's tokenizer read, no `!=` (with which lxml matches nothing), tag and attribute names lxml accepts, and no identity attribute of the root.
 
 | Op | Fields (exactly these) | Does |
 |---|---|---|
 | `replace_text` | `path`, `old`, `new`, `occurrences` | replaces text inside the matched elements |
 | `replace_element` | `path`, `old`, `new`, `occurrences` | swaps matched elements that equal `old` for `new` |
 | `add_element` | `parent`, `new`, `position`, `occurrences` | inserts `new` into every matched parent |
+| `remove_element` | `path`, `old`, `occurrences` | removes matched elements that equal `old` |
 
 `occurrences` is always an exact positive integer. There is no "at least" form.
 
 - **replace_text**: `old` and `new` are plain, non-empty, different strings. The op reads and rewrites each matched element's own text (lxml `.text`): for an element with children, that is only the text before the first child. `occurrences` counts `old` summed over all matched elements. A pure deletion has no post-image, so include some context in both.
-- **replace_element**: `old` and `new` are XML fragments with one root element, compared canonically (C14N, ignoring comments, whitespace-only text between children, and the tail). It can't target the tool root, and neither fragment can be a `<tool>` element.
-- **add_element**: `parent` must match exactly `occurrences` elements. `position` is `first`, `last`, `before:<child path>` or `after:<child path>`; the child path must match exactly one direct child of each parent. The op refuses to add a second sibling of a singleton tag (`configfiles`, `command`, `inputs`, `outputs`, `tests`, `requirements`, `stdio`, `help`, `sanitizer`, `valid`), which Galaxy would silently ignore: under an existing `<configfiles>`, add a `<configfile>` instead.
+- **replace_element**: `old` and `new` are XML fragments with one root element, compared canonically (C14N, ignoring comments, whitespace-only text between children, and the tail), and different. It can't target the tool root in any spelling (`.`, `./.`, `inputs/..`, `.[@x]`), and neither fragment can be a `<tool>` element, a DOCTYPE or an entity reference other than the five predefined ones.
+- **remove_element**: `old` is the element removed, compared as `replace_element` compares; the same root rule holds.
+- **add_element**: `parent` must match exactly `occurrences` elements. `position` is `first`, `last`, `before:<child path>` or `after:<child path>` (Galaxy reads a missing one as `last`; this collection writes it out); the child path must match exactly one direct child of each parent. The op refuses to add a second sibling of a singleton tag (`configfiles`, `command`, `inputs`, `outputs`, `tests`, `requirements`, `stdio`, `help`, `sanitizer`, `valid`), which Galaxy would silently ignore: under an existing `<configfiles>`, add a `<configfile>` instead.
 
 ### What ops may not touch
 
 - The tool's identity: no selector may target the root's `@id`, `@version`, `@profile` or `@tool_type`, and `replace_element` may not replace the root.
-- Requirements: compat ops can't touch `requirements`, `requirement` or `container` elements, in a selector or a fragment.
+- Requirements: compat ops can't touch `requirements`, `requirement` or `container` elements, in a selector or a fragment. Galaxy refuses such an op without `changes_requirements: true`, a field this collection doesn't take.
 
 Everything else is patchable, including help and tests, because Galaxy builds its tool index from the patched source.
 
@@ -389,13 +391,24 @@ Fragments are parsed without resolving entities. An inserted element takes the i
 <a id="lint"></a>
 ## Lint
 
-`make lint` runs ruff and mypy on `tools/`, then `tools/checker.py lint`, which reads the repository only. It prints one line per problem, as `<path>: <message>`, then `N files, M with problems`, and exits 1 when there are problems. It checks:
+`make lint` runs ruff and mypy on `tools/`, then `tools/checker.py lint`, which reads the repository only. It prints one line per problem, as `<path>: <message>`, then `N files, M with problems`, and exits 1 when there are problems.
+
+**Galaxy's verdict first.** Lint validates each patch file's bytes as Galaxy's collection loads it (`validate_patch_bytes`: Galaxy's YAML reading, which refuses a duplicate key, its model, and the rules that read a file's bytes and place) and reports each problem with Galaxy's message, as `<path>: <location>: <message>`, where the location is Galaxy's (`ops[0].replace_text`, `checks[1].present`, `advisory.expanded_sha256`; none for the file as a whole, such as a YAML error or a rule tying fields together):
+
+```text
+patches/iuc/x/x/1.0.yml: ops[0].replace_text: invalid selector 'command['
+patches/iuc/x/x/1.0.yml: checks[0].absent: a pattern needs a path below the tool root, not '.'
+```
+
+What Galaxy ignores in a file it reads (a key it doesn't know, an unknown value it reads as another) or drops (metadata that fails validation, such as an `upstream` entry) is reported too, as Galaxy names it, `ignored by Galaxy: upstream[0] dropped (pr: Input should be greater than 0)`, except `param_model`, which this collection carries for deep lint. So the format's rules (fields and types, ops, selectors, fragments, positions, checks, the files that may carry checks, `needed_from`, the reproducibility fields) are Galaxy's, and their messages are Galaxy's; `tests/test_shared_cases.py` pins a handful, the same in both of Galaxy's patch collections.
+
+**Then this collection's own rules**, each with its own message:
 
 - **collection.yml**: exactly the four keys, `format_version: 1`, a CalVer `version`, and a current `digest`.
 - **Paths**: every file under `patches/` is a `.yml` key as in [Keys and paths](#keys-and-paths), with a path-safe version; for a path Galaxy's walk doesn't read, lint says why, from Galaxy's reason (`key_info_for_path`): the path isn't `patches/<owner>/<repo>/<tool_id>/<version>.yml` or `patches/_local/<tool_id>/<version>.yml`, a name isn't a key segment, a `_local` tool is one Galaxy bundles, the file is under `patches/_lost_and_found/` or is an exclusions file, or it is in an override's place (a version's directory) without an override's name, `@<changeset>.yml`, or under a `_local` tool.
-- **Fields**: the [top-level fields](#top-level-fields), their types and order, `kind: compat`, `reproducibility: identical` with a `reproducibility_reason` (below the [proposed level](#security-the-fix-may-change-what-jobs-do)), a quoted `needed_from`, well-formed `galaxy_change` and [`upstream`](#upstream) entries, and a [`provenance`](#provenance) with full commit shas.
-- **Ops**: exactly one op type with exactly its fields, an exact positive `occurrences`, `old != new`, parsable selectors (every tag name a selector names, in predicates such as `[valid]` too, and every attribute name a predicate tests, one lxml accepts; no `!=`, which lxml's ElementPath doesn't support and with which it matches nothing; no white space outside a quoted predicate value, so `[@name='x']`, not `[@name = 'x']`: lxml raises on `inputs/param x` only when it evaluates it; no `{` outside a quoted value, since tool XML has no namespaced names such as `{urn:x}param`) and fragments, no identity or requirement targets, a valid `position` (its `before:` or `after:` child path a selector held to the same rules, and not the parent itself, as `before:.` would be).
-- **Checks**: only in the files that may carry them ([checks](#checks); none in this collection today); a non-empty list, each check one `absent` key with `path` and `reason` and optionally `pattern`, or one `present` key with `path` and `reason` and optionally `within` and `pattern`, all strings; `within` (on `present` only) non-empty and, like `path`, a valid op selector, with the same name and `!=` rules; in a `present` check, each `sanitizer` step of `path` or `within` with `[1]` as its first predicate; `pattern`, when given, non-empty and a regular expression that compiles (lint prints Python's error); `reason` non-empty and not `TODO`; at least one `provenance.authored_against` content without `kind` or with `kind: security`, for deep lint to evaluate them on; [`provenance.open_upstream`](#open_upstream), when present, a non-empty, distinct, ascending list of indexes of the file's checks, in a file with a security `upstream` entry.
+- **What it takes**: `kind: compat`, and `kind: compat` on each op and `upstream` entry that has one; no field of Galaxy's format it doesn't take (`... isn't used in this collection`); a top-level `needed_from`, `galaxy_change` and `provenance`.
+- **How it writes a file**: exactly one of `pr` and `commit` in each `galaxy_change` entry; an `upstream` entry's `merge_commit` as the full sha, `subset` only as `subset: true`, which needs `dropped` or `variant`, and those only with it, not blank; `add_element`'s `position` written out; no field written as null (`<location> is null; leave the key out`); `reproducibility_doc` not `TODO`, and `reproducibility_reason` and each check's `reason` not blank or `TODO`; `param_model` only `unknown`.
+- **Authoring rules**: a `reproducibility_reason` when the level is below Galaxy's [proposed level](#security-the-fix-may-change-what-jobs-do) (on Galaxy's model of the file); in a `present` check, each `sanitizer` step of `path` or `within` with `[1]` as its first predicate; at least one `provenance.authored_against` content without `kind` or with `kind: security`, for deep lint to evaluate the checks on; a [`provenance`](#provenance) with full commit shas and a git content each; [`provenance.open_upstream`](#open_upstream), when present, a non-empty, distinct, ascending list of indexes of the file's checks, in a file with a security `upstream` entry.
 - **Comments**: no comment line, in the header or elsewhere, shaped like metadata ([Header](#header)).
 - **Layout**: key order (top-level, inside each `upstream` entry, inside each check and inside `provenance`) and the [multi-line value](#reading-multi-line-values) style.
 
