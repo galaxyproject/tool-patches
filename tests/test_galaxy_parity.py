@@ -720,10 +720,10 @@ def mismatch_dict(result, indexes):
 
 def galaxy_evaluate(data, root, galaxy_series, tool_path=None):
     """([(kind, state, input tree, UnitResult or None, op bodies, their file indexes)], loaded tree): the units as
-    Galaxy's engine evaluates them, each on the tree the ones before leave, and the tree Galaxy loads (without site
-    policy; a script_sha256 guard that doesn't match, read in tool_path's directory, mismatches every unit), from the
-    engine's own functions (plan_units, evaluate_unit, check_script_guard) rather than evaluate_patch_file, which the
-    tooling calls."""
+    Galaxy's engine evaluates them, each on the tree the ones before leave and refused when it undoes one of them, and
+    the tree Galaxy loads (without site policy; a script_sha256 guard that doesn't match, read in tool_path's directory,
+    mismatches every unit), from the engine's own functions (plan_units, evaluate_unit with earlier_unit,
+    check_script_guard) rather than evaluate_patch_file, which the tooling calls."""
     failure = None
     if data.get("script_sha256"):
         guard = G.ScriptGuard.model_validate(data["script_sha256"])
@@ -732,6 +732,7 @@ def galaxy_evaluate(data, root, galaxy_series, tool_path=None):
         ).failure
     tree = etree.ElementTree(copy.deepcopy(root))
     units = []
+    earlier = []  # the units whose change the tree holds, which a later unit may not undo
     for kind, bodies, indexes in galaxy_units(data, galaxy_series):
         if not bodies:
             units.append((kind, G.engine.SKIPPED, tree, None, bodies, indexes))
@@ -742,10 +743,12 @@ def galaxy_evaluate(data, root, galaxy_series, tool_path=None):
                 (kind, G.engine.MISMATCH, tree, G.UnitResult(G.engine.MISMATCH, mismatch=mismatch), bodies, indexes)
             )
             continue
-        result = G.engine.evaluate_unit(tree, bodies)
+        result = G.engine.evaluate_unit(tree, bodies, earlier)
         units.append((kind, result.state, tree, result, bodies, indexes))
         if result.state == G.engine.APPLIED:
             tree = result.tree
+        if result.state in (G.engine.APPLIED, G.engine.ALREADY_APPLIED):
+            earlier.append(G.engine.earlier_unit(kind, tree, bodies))
     return units, tree
 
 

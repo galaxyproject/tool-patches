@@ -1235,14 +1235,15 @@ class EvaluateFileTest(unittest.TestCase):
         self.assertEqual((r["state"], r["mismatch"]), ("mismatch", {"reason": "parameter_model_changed"}))
         self.assertEqual(problem, "here: parameter model changed after patching")
 
-    def test_a_label_or_help_change_is_a_changed_parameter_model(self):
-        # Galaxy's parameter model keeps a parameter's help and label (docs/format.md#parameter-model): this pins today's
-        # behaviour, which a re-vendor where Galaxy ignores them turns into applied
+    def test_a_label_or_help_change_leaves_the_parameter_model_alone(self):
+        # Galaxy's parameter model leaves out a parameter's help and label: a fix may reword them
         for attr in ("label", "help"):
             reworded = V_GUARDED.replace('type="text">', f'type="text" {attr}="letters, digits, _ . and - only">')
             op = {"replace_element": {**V_OP["replace_element"], "new": reworded}}
             r, problem = self.evaluate(patch(ops=[op]))
-            self.assertEqual((r["state"], r["mismatch"]), ("mismatch", {"reason": "parameter_model_changed"}), attr)
+            self.assertEqual((r["state"], r["param_model"]), ("applied", "same"), attr)
+            self.assertNotIn("mismatch", r)
+            self.assertIsNone(problem)
 
     def test_a_mixed_file_without_kind_reads_galaxys_units_combined(self):
         # file_unit: Galaxy's units, each on the tree the ones before it leave; the first mismatching unit's mismatch
