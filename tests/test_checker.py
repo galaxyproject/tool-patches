@@ -149,6 +149,14 @@ class StaticLintTest(unittest.TestCase):
             ["changes_requirements isn't used in this collection"],
         )
 
+    def test_a_null_is_left_out(self):
+        # Galaxy reads null in a field it takes as optional as the field left out; this collection leaves the key out
+        op = {"needed_from": None, **BASE["ops"][0]}
+        self.assertEqual(checker.lint_patch(patch(ops=[op])), ["ops[0].needed_from is null; leave the key out"])
+        data = security(present("validator", pattern=None))
+        data["checks"][0]["present"]["within"] = None
+        self.assertIn("checks[0].present.within is null; leave the key out", checker.lint_patch(data))
+
     def test_remove_element_is_galaxys(self):
         op = {"remove_element": {"path": "inputs/param/validator", "old": "<validator/>", "occurrences": 1}}
         self.assertEqual(

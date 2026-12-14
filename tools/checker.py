@@ -527,9 +527,14 @@ def _is_int(v):
     return isinstance(v, int) and not isinstance(v, bool)
 
 
-def placeholder(value, empty=True):
-    """Whether a text field holds no text: white space only, or the placeholder TODO (with empty, "" too)."""
-    return isinstance(value, str) and (value.strip() == "TODO" or (not value.strip() and (empty or value != "")))
+def blank(value):
+    """Whether a text field is white space only (Galaxy's non-empty strings take it; "" is Galaxy's to refuse)."""
+    return isinstance(value, str) and value != "" and not value.strip()
+
+
+def placeholder(value):
+    """Whether a text field holds no text: empty, white space only, or the placeholder TODO."""
+    return isinstance(value, str) and value.strip() in ("", "TODO")
 
 
 PLACEHOLDER = "is blank or a placeholder (TODO)"
@@ -551,7 +556,7 @@ def _policy_upstream(ups):
         if "subset" in u and u["subset"] is not True:
             errs.append(f"upstream {j}: subset is written only as subset: true")
         notes = [k for k in spec.SUBSET_NOTES if k in u]
-        errs += [f"upstream {j}: {k} {PLACEHOLDER}" for k in notes if placeholder(u[k], empty=False)]
+        errs += [f"upstream {j}: {k} is blank" for k in notes if blank(u[k])]
         if u.get("subset") is True and not notes:
             errs.append(
                 f"upstream {j}: subset: true needs dropped (what the patch leaves out, and why) or variant (how the fix"
@@ -712,7 +717,7 @@ def _policy_checks(data, patch):
                 for field, value in (("within", check.present.within), ("path", check.present.path))
                 if value and unindexed_sanitizer(value)
             ]
-        if placeholder(check.body.reason, empty=False):
+        if placeholder(check.body.reason):
             errs.append(f"check {i}: reason {PLACEHOLDER}; say what the check guards against")
     return errs
 
@@ -778,6 +783,28 @@ def reason_below_proposal(data, patch=None):
     return None
 
 
+def null_fields(data):
+    """Where a patch file's data writes null (YAML's ~, or a key without a value), as Galaxy writes locations
+    (checks[0].present.within): Galaxy reads null in a field it takes as optional as the field left out, where this
+    collection's own tools read the key. provenance, which lint's own rules read, aside."""
+    out = []
+
+    def walk(value, where):
+        if value is None:
+            out.append(where)
+        elif isinstance(value, dict):
+            for k, v in value.items():
+                walk(v, f"{where}.{k}")
+        elif isinstance(value, list):
+            for i, v in enumerate(value):
+                walk(v, f"{where}[{i}]")
+
+    for k, v in data.items():
+        if k != "provenance":
+            walk(v, str(k))
+    return out
+
+
 def policy_problems(data, patch):
     """This collection's own rules for a patch file (docs/format.md#lint), on top of Galaxy's format: what it takes
     (compat files, its keys, a file-level needed_from, galaxy_change, provenance), how it writes them (one ref per
@@ -786,8 +813,12 @@ def policy_problems(data, patch):
     Galaxy's model of data, None when Galaxy refuses the file: the rules that read the ops and checks run on it."""
     if not isinstance(data, dict):
         return []
+    # (a file Galaxy refuses for a null says so itself)
+    nulls = [f"{where} is null; leave the key out" for where in null_fields(data)] if patch is not None else []
     galaxy_fields = set(G.model.PatchFile.model_fields)
-    errs = [f"{k} isn't used in this collection" for k in data if k in galaxy_fields and k not in spec.TOP_LEVEL_ORDER]
+    errs = nulls + [
+        f"{k} isn't used in this collection" for k in data if k in galaxy_fields and k not in spec.TOP_LEVEL_ORDER
+    ]
     errs += [f"{k} is required" for k in spec.REQUIRED_KEYS if k not in data]
     if "kind" in data and data["kind"] not in spec.COLLECTION_KINDS:
         errs.append(f"kind must be one of {spec.COLLECTION_KINDS} in this collection")

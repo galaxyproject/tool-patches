@@ -108,7 +108,7 @@ POLICY = {
     r"upstream N: subset: true needs dropped \(what the patch leaves out, and why\) or variant \(how the fix differs"
     r" from upstream's\), or both": _UPSTREAM + ": a subset says what it leaves out or changes",
     r"upstream N: (dropped|variant|dropped and variant) only go with subset: true": _UPSTREAM,
-    r"upstream N: (dropped|variant) is blank or a placeholder \(TODO\)": _PLACEHOLDER,
+    r"upstream N: (dropped|variant) is blank": _PLACEHOLDER,
     r"needed_from is required": "a compat file names the Galaxy series it is needed from at the top; " + _COMPAT_ONLY,
     r"galaxy_change is required": _GALAXY_CHANGE,
     r"galaxy_change N: needs exactly one of pr and commit": _GALAXY_CHANGE,
@@ -149,6 +149,10 @@ POLICY = {
     r"check N: a param's first <sanitizer> is the only one Galaxy reads: write sanitizer\[1\] \(first predicate\) in"
     r" (path|within)": "authoring rule: a present check reads the sanitizer Galaxy reads",
     r"check N: reason is blank or a placeholder \(TODO\); say what the check guards against": _PLACEHOLDER,
+    r"[\w.\[\]]+ is null; leave the key out": (
+        "one form: Galaxy reads null in an optional field as the field left out, where this collection's tools read the"
+        " key"
+    ),
 }
 POLICY_HITS: Counter = Counter()  # pattern -> lint messages it matched
 
