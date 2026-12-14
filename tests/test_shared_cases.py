@@ -4,7 +4,9 @@ mismatch_message, combined_param_model, why_not_a_key); a change to one copy fai
 
 Each case is a mixed file on a small tool, evaluated with checker.evaluate_file as a content without kind: the whole
 file's state, mismatch (as the report and check write it), deep lint's message for it, param_model, and each unit's
-state, ops, mismatch and mismatches. Then why_not_a_key's words for Galaxy's reasons a path isn't a key.
+state, ops, mismatch and mismatches. Then why_not_a_key's words for Galaxy's reasons a path isn't a key, and the lines
+lint reports for Galaxy's verdict on a file's bytes (checker.format_problems of validate_patch_bytes: Galaxy's problems
+at their locations, and what it ignores or drops but param_model, which both collections carry).
 """
 
 import os
@@ -195,6 +197,93 @@ KEY_CASES = (
 )
 
 
+_SECURITY = (
+    b"format_version: 1\nkind: security\nreproducibility: rejects_inputs\nreproducibility_doc: d\n"
+    b"reproducibility_reason: r\n"
+)
+_OP = b"ops:\n- replace_text: {path: command, old: a, new: b, occurrences: 1}\n"
+_SHA = b"0" * 64
+
+# (name, a patch file's bytes, whether it is a per-changeset override, the lines lint reports for Galaxy's verdict)
+FORMAT_CASES: tuple = (
+    (
+        "a duplicate key",
+        b"format_version: 1\nkind: compat\nkind: compat\n",
+        False,
+        ["duplicate key 'kind'\n  in \"<byte string>\", line 3, column 1:\n    kind: compat\n    ^"],
+    ),
+    ("not a mapping", b"- 1\n", False, ["Input should be a valid dictionary or instance of PatchFile"]),
+    (
+        "selectors of an op and of checks",
+        _SECURITY
+        + b"ops:\n- replace_text: {path: 'command[', old: a, new: b, occurrences: 1}\n"
+        + b"checks:\n- absent: {path: ., pattern: x, reason: r}\n- present: {within: inputs, path: '', reason: r}\n",
+        False,
+        [
+            "ops[0].replace_text: invalid selector 'command['",
+            "checks[0].absent: a pattern needs a path below the tool root, not '.'",
+            "checks[1].present: path must be non-empty (an ops selector such as command)",
+        ],
+    ),
+    (
+        "rules of element ops",
+        b"format_version: 1\nkind: compat\nneeded_from: '26.1'\nreproducibility: identical\nreproducibility_doc: d\n"
+        b"ops:\n- replace_element: {path: ./., old: <a/>, new: <a/>, occurrences: 1}\n"
+        b"- add_element: {parent: inputs, new: '<tool/>', position: 'after:.', occurrences: 1}\n",
+        False,
+        [
+            "ops[0].replace_element: selector './.' targets the tool root",
+            "ops[0].replace_element: old and new are equal",
+            "ops[1].add_element: new may not be a <tool> element",
+            "ops[1].add_element: position must be first, last, before:<path> or after:<path>, not 'after:.'",
+        ],
+    ),
+    (
+        "rules tying the fields together",
+        b"format_version: 1\nkind: compat\nreproducibility: rejects_inputs\nreproducibility_doc: ' '\n" + _OP,
+        False,
+        [
+            "op 0: compat ops need needed_from (on the op or the file)",
+            "reproducibility_doc is required with ops",
+            "compat ops must be reproducibility: identical",
+        ],
+    ),
+    (
+        "what Galaxy ignores and drops",
+        _SECURITY
+        + b"foo: 1\nparam_model: unknown\nupstream:\n- {repo: a/b, pr: 0, merge_commit: abcdef1}\n"
+        + b"- {repo: a/b, pr: 1, merge_commit: abcdef1, merge_state: skipped}\n"
+        + _OP,
+        False,
+        [
+            "ignored by Galaxy: foo",
+            "ignored by Galaxy: upstream[1].merge_state 'skipped' (read as 'mismatch')",
+            "ignored by Galaxy: upstream[0] dropped (pr: Input should be greater than 0)",
+        ],
+    ),
+    (
+        "a script guard that isn't a plain key",
+        _SECURITY + b'"script_sha\\x32\\x356": {path: s.py, sha256: "' + _SHA + b'"}\n' + _OP,
+        False,
+        ["script_sha256: script_sha256 must be written as a plain key"],
+    ),
+    (
+        "expanded_sha256 outside an override",
+        b"format_version: 1\nkind: security\nadvisory: {fixed_in: '2.0', vulnerable: true, action: upgrade, code: c,"
+        b" reason: r, expanded_sha256: '" + _SHA + b"'}\n",
+        False,
+        ["advisory.expanded_sha256: expanded_sha256 is only for per-changeset overrides"],
+    ),
+    (
+        "expanded_sha256 in an override",
+        b"format_version: 1\nkind: security\nadvisory: {fixed_in: '2.0', vulnerable: true, action: upgrade, code: c,"
+        b" reason: r, expanded_sha256: '" + _SHA + b"'}\n",
+        True,
+        [],
+    ),
+)
+
+
 class SharedCasesTest(unittest.TestCase):
     def test_mixed_files(self):
         for name, data, want in CASES:
@@ -216,6 +305,12 @@ class SharedCasesTest(unittest.TestCase):
                     },
                 }
                 self.assertEqual(got, want)
+
+    def test_format_problems(self):
+        for name, raw, override, want in FORMAT_CASES:
+            with self.subTest(name):
+                validation = galaxy_patches.validate_patch_bytes(raw, override=override)
+                self.assertEqual(checker.format_problems(validation), want)
 
     def test_key_reasons(self):
         for path, why in KEY_CASES:
