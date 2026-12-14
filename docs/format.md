@@ -357,26 +357,26 @@ Single-line values are plain, or quoted where YAML needs it. To see a value as t
 
 Galaxy's patch package evaluates a file (lint, deep lint and `checker.py check` call it; `tools/galaxy_patches.py`). Each op is classified on the expanded tree. The post-image is checked first, because insertions often have `old` inside `new`.
 
-| Op | POST (already fixed) | PRE (ready to apply) |
+| Op | `post` (already fixed) | `pre` (ready to apply) |
 |---|---|---|
 | `replace_text` | `new` occurs exactly `occurrences` times, and no `old` occurs outside an occurrence of `new` | `old` occurs exactly `occurrences` times |
 | `replace_element` | exactly `occurrences` elements equal `new`, and none equal `old` outside them | exactly `occurrences` elements equal `old` |
 | `add_element` | every parent already has a direct child equal to `new` | no parent has it, every position resolves, and no singleton duplicate would be created |
 
-Anything else is NEITHER. The file's ops then give one state:
+Anything else is `neither`. The file's ops then give one state:
 
 | Op states | State | Effect |
 |---|---|---|
-| all POST | `already_applied` | nothing: the tool already has the fix |
-| all PRE | `applied` | the ops run in order on a copy; each op is re-checked on the evolving copy |
+| all `post` | `already_applied` | nothing: the tool already has the fix |
+| all `pre` | `applied` | the ops run in order on a copy; each op is re-checked on the evolving copy |
 | anything else | `mismatch` | nothing; the tool loads unpatched |
 | every op gated out by `needed_from` | `skipped` | nothing; the tool loads unpatched |
 
-Application is atomic: a later op that no longer classifies as PRE discards the copy, and the state becomes `mismatch`. Version strings get reused and content drifts within one version, so the anchors, not the key, decide whether a patch applies.
+Application is atomic: a later op that no longer classifies as `pre` discards the copy, and the state becomes `mismatch`. Version strings get reused and content drifts within one version, so the anchors, not the key, decide whether a patch applies.
 
 Three properties hold wherever a file is `applied`: Galaxy reads a patch that breaks one as a `mismatch`, and `checker.py check` and deep lint say which one:
 
-- **Idempotence.** Every op classifies as POST on the patched tree, so evaluating it again gives `already_applied`.
+- **Idempotence.** Every op classifies as `post` on the patched tree, so evaluating it again gives `already_applied`.
 - **Selector invariance.** Every `path`/`parent` matches the same number of nodes before and after patching, or fixed content would report `mismatch` instead of `already_applied`.
 - **The same parameter model.** The patched tool's parameters, validators and sanitizers aside, are the unpatched tool's, unless Galaxy can't build the unpatched tool's model (deep lint reports that as `unknown`). A parameter's `help` and `label` are part of the model Galaxy compares: a unit that changes either (say, a fix that adds a validator and rewords the help to say what it accepts) reads as a changed parameter model, a `mismatch` that Galaxy refuses at load. Leave `help` and `label` as they are.
 
@@ -406,14 +406,14 @@ git clone --bare https://github.com/bgruening/galaxytools.git .clones/galaxytool
 make lint-deep
 ```
 
-`tools/checker.py lint --deep --report PATH` also writes, as JSON, each file's problems and every evaluation: the content (`role`, `repo`, `commit` resolved to the full sha, `path`, and `kind` when the entry has one), the state `expected` and `found` there (the state of the unit the content is judged by), `mismatch` for a mismatch (below), and on applied content `param_model` (on a content the file was written for) and `touches_requirements`. Two reports compare runs, for example before and after a change to the tooling: compare them file by file and evaluation by evaluation.
+`tools/checker.py lint --deep --report PATH` also writes, as JSON, each file's problems and every evaluation: the content (`role`, `repo`, `commit` resolved to the full sha, `path`, and `kind` when the entry has one), the state `expected` and `found` there (the state of the unit the content is judged by), `mismatch` for a mismatch (below), and on applied content `param_model` (on a content the file was written for, whatever the file's `param_model` says) and `touches_requirements`. Two reports compare runs, for example before and after a change to the tooling: compare them file by file and evaluation by evaluation.
 
 A `mismatch` is `{"reason": ...}`, Galaxy's reason (`op_does_not_apply`, `no_longer_applies`, `not_idempotent`, `selector_count_changed`, `parameter_model_changed` or `script_guard`), with `op`, the op it is about numbered in the file, when it is about one op, and for `selector_count_changed` `matched_before` and `matched_after`, the elements the op's selector matched before and after the unit applied.
 
 `make test` runs the tests of the lint rules in `tests/`; CI runs them with `make lint`.
 
 <a id="check-and-apply"></a>
-`tools/checker.py check PATCH TOOL.xml [--galaxy-series YY.N]` evaluates one file against one tool and prints the result as JSON; `apply … -o OUT` also writes the patched expanded XML, the tool Galaxy loads, when a unit applied. Without `--galaxy-series`, every op is evaluated. The JSON has the whole file's `state` and, for a mismatch, its `mismatch` (as in the report); `kinds`, each unit's `state`, the `ops` it evaluated (numbered in the file) and its `mismatch`; `touches_requirements`; `param_model` once a unit applied; and `expanded_sha256`, the sha256 of the unpatched tool's canonical expanded XML. It exits with:
+`tools/checker.py check PATCH TOOL.xml [--galaxy-series YY.N]` evaluates one file against one tool and prints the result as JSON; `apply … -o OUT` also writes the patched expanded XML, the tool Galaxy loads, when a unit applied. Without `--galaxy-series`, every op is evaluated. The JSON has the whole file's `state` and, for a mismatch, its `mismatch` (as in the report); `kinds`, each unit's `state`, the `ops` it evaluated (numbered in the file), `op_states`, each of those ops' classification on the unit's input (`pre`, `post` or `neither`; empty when the unit was skipped or the script guard didn't match), `skipped_ops`, its kind's ops `needed_from` gated out (when there are any), and its `mismatch`, which names only the first op that doesn't apply: read `op_states` for every one; `touches_requirements`; `param_model` once a unit applied; and `expanded_sha256`, the sha256 of the unpatched tool's canonical expanded XML. It exits with:
 
 | Exit | `check` | `apply` |
 |---|---|---|
