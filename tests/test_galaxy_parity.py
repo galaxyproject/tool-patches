@@ -27,10 +27,11 @@ upstream merges. make parity passes --deep when content clones are there, as dee
 when it is set, else .clones/. A deep run fails when deep lint can't find a content (the clones are short of a
 repository or a commit) or adds no input; without --deep the report says the deep part was skipped.
 
-Since evaluation moved onto Galaxy's package (evaluate_patch_file, evaluate_check), most of the ops and checks categories
-test wiring only: which unit, on which tree, needed_from gating, the units chained, a file's op numbers, file_unit's
-reading; both sides run Galaxy's engine. ops: touches requirements (lint's tree rule against Galaxy's static one) is
-still independent, as are format, selectors and the collection. That a change to evaluation leaves the corpus results
+Since evaluation moved onto Galaxy's package (evaluate_patch_file, evaluate_check, key_for_path), the categories in
+WIRING test wiring only: which unit, on which tree, needed_from gating, the units chained, a file's op numbers,
+file_unit's reading, which key; both sides run Galaxy's code, and the printed report marks them. ops: touches
+requirements (lint's tree rule against Galaxy's static one) is still independent, as are format, selectors and the
+digest. That a change to evaluation leaves the corpus results
 alone is shown by the deep report diff instead, a Finish step of such a change: run `checker.py lint --deep --report
 AFTER.json` (with the clones make lint-deep uses) and compare it, file by file and evaluation by evaluation, with the
 report taken before the change; every field that changes is to be listed as intended.
@@ -355,11 +356,12 @@ class _Capture:
     def file(self, data):
         self.corpus.files.setdefault(_key(data), (self._id("file"), copy.deepcopy(data)))
 
-    def evaluation(self, data, root, kind, galaxy_series):
-        k = _key(data, _c14n(root), kind, galaxy_series)
+    def evaluation(self, data, root, kind, galaxy_series, tool_path=None):
+        k = _key(data, _c14n(root), kind, galaxy_series, tool_path)
         if k not in self.corpus.evaluations:
             item = self._id("evaluation")
-            self.corpus.evaluations[k] = (item, copy.deepcopy(data), copy.deepcopy(root), kind, galaxy_series)
+            evaluation = (item, copy.deepcopy(data), copy.deepcopy(root), kind, galaxy_series, tool_path)
+            self.corpus.evaluations[k] = evaluation
 
     def check_run(self, root, check):
         k = _key(_c14n(root), check)
@@ -384,7 +386,7 @@ class _Capture:
             return originals[(checker, "lint_patch")](data)
 
         def evaluate_file(data, root, tool_path=None, galaxy_series=None, with_model=True, kind=None):
-            self.evaluation(data, root, kind, galaxy_series)
+            self.evaluation(data, root, kind, galaxy_series, tool_path)
             return originals[(checker, "evaluate_file")](data, root, tool_path, galaxy_series, with_model, kind)
 
         def lint_selector(where, target):
@@ -716,16 +718,29 @@ def mismatch_dict(result, indexes):
     return out
 
 
-def galaxy_evaluate(data, root, galaxy_series):
+def galaxy_evaluate(data, root, galaxy_series, tool_path=None):
     """([(kind, state, input tree, UnitResult or None, op bodies, their file indexes)], loaded tree): the units as
     Galaxy's engine evaluates them, each on the tree the ones before leave, and the tree Galaxy loads (without site
-    policy or script guards), from the engine's own functions (plan_units, evaluate_unit) rather than
-    evaluate_patch_file, which the tooling calls."""
+    policy; a script_sha256 guard that doesn't match, read in tool_path's directory, mismatches every unit), from the
+    engine's own functions (plan_units, evaluate_unit, check_script_guard) rather than evaluate_patch_file, which the
+    tooling calls."""
+    failure = None
+    if data.get("script_sha256"):
+        guard = G.ScriptGuard.model_validate(data["script_sha256"])
+        failure = G.check_script_guard(
+            guard, os.path.dirname(os.path.abspath(tool_path)) if tool_path else None
+        ).failure
     tree = etree.ElementTree(copy.deepcopy(root))
     units = []
     for kind, bodies, indexes in galaxy_units(data, galaxy_series):
         if not bodies:
             units.append((kind, G.engine.SKIPPED, tree, None, bodies, indexes))
+            continue
+        if failure is not None:
+            mismatch = G.UnitMismatch(G.MismatchReason.SCRIPT_GUARD)
+            units.append(
+                (kind, G.engine.MISMATCH, tree, G.UnitResult(G.engine.MISMATCH, mismatch=mismatch), bodies, indexes)
+            )
             continue
         result = G.engine.evaluate_unit(tree, bodies)
         units.append((kind, result.state, tree, result, bodies, indexes))
@@ -760,16 +775,16 @@ def _canon(root):
 
 
 def compare_ops(report, corpus):
-    for item, data, root, kind, galaxy_series in corpus.evaluations.values():
+    for item, data, root, kind, galaxy_series, tool_path in corpus.evaluations.values():
         try:
-            units, loaded = galaxy_evaluate(data, root, galaxy_series)
+            units, loaded = galaxy_evaluate(data, root, galaxy_series, tool_path)
         except ValidationError as e:  # Galaxy can't evaluate what our tooling evaluates
             error = galaxy_error(e)
             report.compare("ops: state", item, f"not evaluated: Galaxy refuses an op: {normalize(error)}", error)
             continue
         mixed = data.get("kind") == spec.MIXED
         unit = [u for u in units if u[0] == kind] if mixed and kind is not None else units
-        r = checker.evaluate_file(data, root, None, galaxy_series, with_model=True, kind=kind)
+        r = checker.evaluate_file(data, root, tool_path, galaxy_series, with_model=True, kind=kind)
         ours = r["state"]
         if len(unit) == 1:
             theirs, result = unit[0][1], unit[0][3]
@@ -984,7 +999,8 @@ def format_report(report, examples=3, messages=False):
     for category in sorted(report.compared):
         n, d = report.compared[category], report.differ_count(category)
         both = f" ({len(report.refusals[category])} refused by both)" if category in report.refusals else ""
-        lines.append(f"{category}: {n} compared, {n - d} agree{both}, {d} differ")
+        wiring = f" ({WIRING_NOTE})" if category in WIRING else ""
+        lines.append(f"{category}: {n} compared, {n - d} agree{both}, {d} differ{wiring}")
         for item, galaxy, lint in report.refusals.get(category, []) if messages else ():
             lines.append(f"  both refuse {item}: galaxy {galaxy!r}; lint {lint!r}"[:400])
         for (c, signature), found in sorted(report.differences.items()):
@@ -1010,6 +1026,21 @@ def stale_policy():
     """The POLICY entries no lint message matched."""
     return [p for p in POLICY if not POLICY_HITS[p]]
 
+
+# The categories that test wiring only (both sides run Galaxy's code): the printed report marks them.
+WIRING = frozenset(
+    {
+        "ops: state",
+        "ops: units",
+        "ops: patched tree",
+        "ops: loaded tree",
+        "checks: tests' evaluations",
+        "checks: file on authored content",
+        "checks: file on loaded content",
+        "collection: files",
+    }
+)
+WIRING_NOTE = "wiring: both sides run Galaxy's code"
 
 # the categories every run compares something in
 CATEGORIES = (
@@ -1056,6 +1087,9 @@ class GalaxyParityTest(unittest.TestCase):
     def test_categories_compared(self):
         for category in CATEGORIES:
             self.assertGreater(self.report.compared[category], 0, category)
+
+    def test_wiring_categories_are_categories(self):
+        self.assertLessEqual(WIRING, set(CATEGORIES))
 
     def test_every_difference_is_allowed(self):
         unexpected = [k for k in self.report.differences if k not in ALLOWED]

@@ -924,6 +924,8 @@ class CollectionLintTest(unittest.TestCase):
             ("patches/a/.b/t/1.0.yml", "'.b' isn't a key segment"),
             ("patches/a/b/t/1.0/x.yml", "an override, @<changeset>.yml"),
             ("patches/a/b/t/1.0.exclusions.yml", "an exclusions file"),
+            ("patches/a/b/t/.v/@0123456789ab.yml", "'.v' isn't a key segment"),
+            ("patches/a/b/t/.x.yml", "'.x' isn't a key segment"),
         ):
             self.assertIsNone(galaxy_patches.key_for_path(rel), rel)
             [problem] = checker.lint_key(None, rel)
@@ -1251,8 +1253,13 @@ class EvaluateFileTest(unittest.TestCase):
         self.assertEqual(
             r["kinds"],
             {
-                "security": {"state": "mismatch", "ops": [1], "mismatch": {"reason": "not_idempotent", "op": 1}},
-                "compat": {"state": "applied", "ops": [0]},
+                "security": {
+                    "state": "mismatch",
+                    "ops": [1],
+                    "op_states": ["pre"],
+                    "mismatch": {"reason": "not_idempotent", "op": 1},
+                },
+                "compat": {"state": "applied", "ops": [0], "op_states": ["pre"]},
             },
         )
         self.assertEqual(problem, "here: apply is not idempotent: op 1 doesn't read as applied after patching")
@@ -1262,6 +1269,23 @@ class EvaluateFileTest(unittest.TestCase):
             galaxy_patches.xmlutil.parse_fragment(printed),
         )
         self.assertEqual((r["state"], r["kinds"]["compat"]["state"]), ("applied", "already_applied"))
+
+    def test_a_script_guard_that_doesnt_match_mismatches_every_unit(self):
+        # Galaxy's reading: every unit of the file is a script_guard mismatch, so a kinded content reads mismatch too
+        data = patch(kind="mixed", ops=[dict(kind="security", **V_OP), dict(kind="compat", **self.PRINTF_OP)])
+        data["script_sha256"] = {"path": "s.py", "sha256": "0" * 64}
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "s.py"), "w") as f:
+                f.write("print(1)\n")
+            tool = os.path.join(d, "v.xml")
+            root = galaxy_patches.xmlutil.parse_fragment(V_TOOL)
+            for kind in (None, "security", "compat"):
+                r = checker.evaluate_file(data, root, tool, kind=kind)
+                self.assertEqual((r["state"], r["mismatch"]), ("mismatch", {"reason": "script_guard"}), kind)
+            self.assertEqual(
+                r["kinds"]["compat"],
+                {"state": "mismatch", "ops": [1], "op_states": [], "mismatch": {"reason": "script_guard"}},
+            )
 
 
 class CheckCommandTest(unittest.TestCase):
@@ -1286,7 +1310,23 @@ class CheckCommandTest(unittest.TestCase):
         code, out, _, _ = self.run_cli("check", patch())
         self.assertEqual(code, 0)
         self.assertEqual(list(out), ["state", "kinds", "touches_requirements", "param_model", "expanded_sha256"])
-        self.assertEqual(out["kinds"], {"compat": {"state": "applied", "ops": [0]}})
+        self.assertEqual(out["kinds"], {"compat": {"state": "applied", "ops": [0], "op_states": ["pre"]}})
+
+    def test_op_states_show_every_op_that_doesnt_apply(self):
+        # the re-pointing workflow reads each op's classification (kinds.<kind>.op_states); mismatch names the first
+        missing = {"replace_text": {"path": "command", "old": "cat", "new": "head", "occurrences": 1}}
+        ops = [missing, BASE["ops"][0], dict(missing, replace_text=dict(missing["replace_text"], old="tac"))]
+        code, out, _, _ = self.run_cli("check", patch(ops=ops))
+        self.assertEqual(code, 1)
+        unit = out["kinds"]["compat"]
+        self.assertEqual(unit["op_states"], ["neither", "pre", "neither"])
+        self.assertEqual(unit["mismatch"], {"reason": "op_does_not_apply", "op": 0})
+
+    def test_skipped_ops(self):
+        gated = [dict(BASE["ops"][0], needed_from="26.1")]
+        code, out, _, _ = self.run_cli("check", patch(ops=gated), series="26.0")
+        self.assertEqual(code, 0)
+        self.assertEqual(out["kinds"], {"compat": {"state": "skipped", "ops": [], "op_states": [], "skipped_ops": [0]}})
 
     def test_skipped_and_already_applied(self):
         self.assertEqual(self.run_cli("check", patch(), series="26.0")[:2][0], 0)
