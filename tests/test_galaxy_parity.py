@@ -1,13 +1,15 @@
 """Parity of Galaxy's tool patch package with this repository's tooling.
 
-    python -I -B tests/test_galaxy_parity.py [--deep] [--messages]     (or: make parity) prints the report, then the test
+    python -I -B tests/test_galaxy_parity.py [--deep]     (or: make parity) prints the report, then the test
 
 Galaxy's package (tools/galaxy_patches.py: the installed galaxy.tool_util.patches, else the vendored copy) is the source
 of truth for the patch format. This module runs it and our tooling (tools/checker.py, tools/engine.py) on the same
 inputs and reports every difference, in four categories:
 
-- format: Galaxy's PatchFile against lint_patch for each patch file under patches/ and each file the tests lint; each
-  op (PatchOp against _lint_op) and each check (PatchCheck against _lint_checks) of those files, on its own;
+- format: for each patch file under patches/ and each file the tests lint, Galaxy's validation (validate_patch_data:
+  each problem as "<location>: <message>", and what it ignores or drops, but the fields this collection carries) against
+  lint_patch's lines (files: lint reports every line of Galaxy's; verdict: every other line lint reports is one of
+  POLICY's, this collection's own rules, so lint refuses a file exactly when Galaxy does or a POLICY rule does);
 - ops: for each file and content the tests evaluate (evaluate_file, which evaluates on Galaxy's package), the state of
   the unit deep lint judges (checker.file_unit: for a mixed file without kind, Galaxy's units combined), each unit's
   state, file ops and mismatch (units), the patched tree of Galaxy's engine (plan_units, evaluate_unit) against the
@@ -17,8 +19,8 @@ inputs and reports every difference, in four categories:
   rule (which reads the tree) against Galaxy's (the op);
 - checks: each check on each content the tests evaluate it on (checker.check_outcome), and each file's checks on the
   content it was written for and on the tree loaded from it, Galaxy's check_passes against the tooling's;
-- selectors: each selector the tests and the patch files lint, and a fuzz set, Galaxy's selector validation against
-  _lint_selector (verdict and message);
+- selectors: each selector of the files the tests and the repository lint, and a fuzz set, Galaxy's selector_problems
+  against the lines lint reports for a file with an op on that selector;
 
 and the collection: Galaxy's PatchCollection over this repository against lint's keys, and Galaxy's digest against
 Galaxy's formula computed here from the files and against lint's digest.
@@ -29,18 +31,18 @@ upstream merges. make parity passes --deep when content clones are there, as dee
 when it is set, else .clones/. A deep run fails when deep lint can't find a content (the clones are short of a
 repository or a commit) or adds no input; without --deep the report says the deep part was skipped.
 
-Since evaluation moved onto Galaxy's package (evaluate_patch_file, evaluate_check, key_for_path), the categories in
-WIRING test wiring only: which unit, on which tree, needed_from gating, the units chained, a file's op numbers,
-file_unit's reading, which key; both sides run Galaxy's code, and the printed report marks them. ops: touches
-requirements (lint's tree rule against Galaxy's static one) is still independent, as are format, selectors and the
-digest. That a change to evaluation leaves the corpus results
+Since evaluation moved onto Galaxy's package (evaluate_patch_file, evaluate_check, key_for_path) and lint takes Galaxy's
+validation (validate_patch_data, whose selector rules are selector_problems), the categories in WIRING test wiring only:
+which unit, on which tree, needed_from gating, the units chained, a file's op numbers, file_unit's reading, which key,
+Galaxy's problems reported at their locations; both sides run Galaxy's code, and the printed report marks them. format:
+verdict (every lint line is Galaxy's or a POLICY rule's), ops: touches requirements (lint's tree rule against Galaxy's
+static one) and the digest are still independent. That a change to evaluation leaves the corpus results
 alone is shown by the deep report diff instead, a Finish step of such a change: run `checker.py lint --deep --report
 AFTER.json` (with the clones make lint-deep uses) and compare it, file by file and evaluation by evaluation, with the
 report taken before the change; every field that changes is to be listed as intended.
 
-Lint's rules that are this collection's own policy (POLICY, each a specific message) aren't format differences. Where
-both refuse an input, they agree only when Galaxy's first error is among lint's messages; otherwise that is a difference
-too. Every difference is compared against ALLOWED: one that isn't listed fails the test, and so does a listed one that no
+Lint's rules that are this collection's own policy (POLICY, each a specific message, with why it is the collection's)
+aren't format differences. Every difference is compared against ALLOWED: one that isn't listed fails the test, and so does a listed one that no
 longer occurs (in a category that ran), and a POLICY entry that no lint message matched, so the lists only shrink.
 """
 
@@ -87,30 +89,31 @@ FUZZ_SIZE = 20000
 # whole of it after normalize() (quoted values '…', indexes N); an entry no lint message matches fails the test.
 # {pattern: reason}
 _COMPAT_ONLY = "this collection takes compat files only"
-_UPSTREAM = "Galaxy reads upstream entries as metadata and leaves out one that fails validation; lint is strict"
+_KEYS = "a field of Galaxy's format this collection doesn't take (it takes the keys of spec.TOP_LEVEL_ORDER)"
+_UPSTREAM = "upstream entries are metadata to Galaxy; how this collection writes them is its own"
 _GALAXY_CHANGE = (
-    "galaxy_change is metadata to Galaxy (optional; an entry that fails validation is left out); lint requires it"
+    "galaxy_change is metadata to Galaxy (optional, either ref or none); this collection requires it, one ref"
 )
 _PROVENANCE = "provenance is the collection's own metadata (deep lint's inputs), which Galaxy doesn't read"
-_REPRODUCIBILITY = "reproducibility_reason is metadata Galaxy leaves out when it fails validation"
+_PLACEHOLDER = "authoring rule: a text field says something (Galaxy takes white space and TODO)"
 POLICY = {
+    r"\w+ isn't used in this collection": _KEYS,
     r"kind must be one of \('…',\) in this collection": _COMPAT_ONLY,
     r"op N: kind must be compat in this collection": _COMPAT_ONLY,
     r"upstream N: kind must be compat in this collection": _COMPAT_ONLY,
-    r"upstream N: needs \['…', '…', '…'\], and optionally \['…', '…', '…', '…', '…'\]": _UPSTREAM,
-    r"upstream N: merge_state must be one of \('…', '…'\) \(absent means already_applied\)": _UPSTREAM,
-    r"upstream N: subset is written only as subset: true": _UPSTREAM,
-    r"upstream N: subset: true needs dropped \(what the patch leaves out, and why\) or variant": _UPSTREAM,
-    r"upstream N: dropped must be a non-empty string": _UPSTREAM,
-    r"upstream N: dropped only go with subset: true": _UPSTREAM,
-    r"upstream N: variant must be a non-empty string": _UPSTREAM,
-    r"upstream N: variant only go with subset: true": _UPSTREAM,
-    r"needed_from is required": "a compat file names the Galaxy series it is needed from; " + _COMPAT_ONLY,
+    r"upstream N: merge_commit must be the full sha, 40 lowercase hex digits": (
+        _UPSTREAM + ": full commit shas, as provenance writes them (Galaxy takes 7 to 40 hex digits)"
+    ),
+    r"upstream N: subset is written only as subset: true": _UPSTREAM + ": one form (Galaxy takes subset: false)",
+    r"upstream N: subset: true needs dropped \(what the patch leaves out, and why\) or variant \(how the fix differs"
+    r" from upstream's\), or both": _UPSTREAM + ": a subset says what it leaves out or changes",
+    r"upstream N: (dropped|variant|dropped and variant) only go with subset: true": _UPSTREAM,
+    r"upstream N: (dropped|variant) is blank or a placeholder \(TODO\)": _PLACEHOLDER,
+    r"needed_from is required": "a compat file names the Galaxy series it is needed from at the top; " + _COMPAT_ONLY,
     r"galaxy_change is required": _GALAXY_CHANGE,
-    r"galaxy_change N: needs repo and exactly one of \('…', '…'\)": _GALAXY_CHANGE,
+    r"galaxy_change N: needs exactly one of pr and commit": _GALAXY_CHANGE,
     r"provenance is required": _PROVENANCE,
     r"provenance: unknown key \w+": _PROVENANCE,
-    r"provenance: key \w+ must be a string; quote it": _PROVENANCE,
     r"provenance\.authored_against must be a non-empty list": _PROVENANCE,
     r"provenance\.authored_against N: needs \['…', '…', '…'\] \(a git commit\) or \['…', '…'\] \(a Tool Shed changeset\),"
     r" and optionally kind": _PROVENANCE,
@@ -131,178 +134,28 @@ POLICY = {
     r"provenance\.open_upstream: no check (N|-\d+) \(the file has \d+\)": _PROVENANCE,
     r"provenance\.open_upstream needs an upstream entry without kind or with kind: security \(the merge that leaves the"
     r" hole open\)": _PROVENANCE,
-    r"reproducibility_reason must be a non-empty string": _REPRODUCIBILITY,
+    r"reproducibility_doc is blank or a placeholder \(TODO\)": _PLACEHOLDER,
+    r"reproducibility_reason is blank or a placeholder \(TODO\)": _PLACEHOLDER,
     r"reproducibility below the proposed '…' needs reproducibility_reason": (
         "Galaxy dropped the rule with its lenient loading (#25233 af8296f0c45); lint carries it"
+    ),
+    r"param_model may only be '…'": "param_model is this collection's deep-lint switch, which Galaxy doesn't know",
+    r"op N: add_element's position is written out \(first, last, before:<path> or after:<path>\)": (
+        "one form: Galaxy reads a missing position as last"
     ),
     r"checks need an authored_against content without kind or with kind: security to be evaluated on": (
         "deep lint needs a content to evaluate the checks on"
     ),
     r"check N: a param's first <sanitizer> is the only one Galaxy reads: write sanitizer\[1\] \(first predicate\) in"
     r" (path|within)": "authoring rule: a present check reads the sanitizer Galaxy reads",
+    r"check N: reason is blank or a placeholder \(TODO\); say what the check guards against": _PLACEHOLDER,
 }
 POLICY_HITS: Counter = Counter()  # pattern -> lint messages it matched
 
 
 # Known differences, by category and signature (the report prints each signature with examples): each is to be
 # resolved in a later phase, after which its entry goes. {(category, signature): reason}
-_LXML_ERROR = "lint adds lxml's error to Galaxy's message invalid selector '…'"
-_IDENTITY = (
-    "messages differ: galaxy selector '…' targets a root identity attribute"
-    " / lint the selector targets a tool identity attribute"
-)
-ALLOWED = {
-    # Galaxy's reason is any non-empty string; lint also refuses white space only and the placeholder TODO.
-    ("format: checks", "lint refuses, galaxy accepts: check N: reason must be a non-empty string"): (
-        "lint refuses a blank or TODO reason, Galaxy only an empty one"
-    ),
-    ("format: files", "lint refuses, galaxy accepts: check N: reason must be a non-empty string"): (
-        "lint refuses a blank or TODO reason, Galaxy only an empty one"
-    ),
-    # Same verdicts; the wording of two selector messages differs.
-    ("selectors: repository", _LXML_ERROR): "lint appends lxml's error to 'invalid selector …'; Galaxy doesn't",
-    ("selectors: fuzz", _LXML_ERROR): "lint appends lxml's error to 'invalid selector …'; Galaxy doesn't",
-    ("selectors: repository", _IDENTITY): "the identity attribute message is worded differently",
-    ("selectors: fuzz", _IDENTITY): "the identity attribute message is worded differently",
-}
-
-# Both refuse, but Galaxy's first error isn't among lint's messages: (categories, Galaxy's message as the signature
-# writes it, lint's first message, reason). Most are the same rule worded differently; the reason says where not.
-_FILES_CHECKS = ("format: files", "format: checks")
-_PYDANTIC = "Galaxy's message is pydantic's for the field; lint words its own"
-_FIELDS = "Galaxy names the first missing or extra field (pydantic); lint lists the fields a check takes"
-_FIELDS_3 = "fields must be ['…', '…', '…'] (pattern optional)"
-_FIELDS_4 = "fields must be ['…', '…', '…', '…'] (within and pattern optional)"
-_CHECKS_ON = "checks: only a security file with ops, or a mixed file with security ops, may carry checks; this is a"
-_WORDED = (
-    (_FILES_CHECKS, "<check>.flags: Extra inputs are not permitted", _FIELDS_3, _FIELDS),
-    (_FILES_CHECKS, "<check>.flags: Extra inputs are not permitted", _FIELDS_4, _FIELDS),
-    (_FILES_CHECKS, "<check>.path: Field required", _FIELDS_3, _FIELDS),
-    (_FILES_CHECKS, "<check>.path: Field required", _FIELDS_4, _FIELDS),
-    (_FILES_CHECKS, "<check>.reason: Field required", _FIELDS_3, _FIELDS),
-    (_FILES_CHECKS, "<check>.reason: Field required", _FIELDS_4, _FIELDS),
-    (_FILES_CHECKS, "a check needs exactly one of absent, present", _FIELDS_3, _FIELDS),
-    (_FILES_CHECKS, "<check>.within: Extra inputs are not permitted", "within is only for present checks", _PYDANTIC),
-    (_FILES_CHECKS, "<check>.path: Input should be a valid string", "path must be a string", _PYDANTIC),
-    (_FILES_CHECKS, "<check>.pattern: Input should be a valid string", "pattern must be a string", _PYDANTIC),
-    (_FILES_CHECKS, "<check>.reason: Input should be a valid string", "reason must be a string", _PYDANTIC),
-    (_FILES_CHECKS, "<check>.within: Input should be a valid string", "within must be a string", _PYDANTIC),
-    (_FILES_CHECKS, "<check>.pattern: String should have at least 1 character", "pattern must be non-empty", _PYDANTIC),
-    (
-        _FILES_CHECKS,
-        "<check>.reason: String should have at least 1 character",
-        "reason must be a non-empty string",
-        _PYDANTIC,
-    ),
-    (
-        _FILES_CHECKS,
-        "<check>.within: String should have at least 1 character",
-        "within must be a non-empty selector",
-        _PYDANTIC,
-    ),
-    (
-        _FILES_CHECKS,
-        "exists: Extra inputs are not permitted",
-        "unknown check exists; the check types are ['…', '…']",
-        _PYDANTIC + " (an unknown check type)",
-    ),
-    (
-        _FILES_CHECKS,
-        "kind: Extra inputs are not permitted",
-        "a check must be a single check-type key: {'…': {'…': '…', '…': '…', '…': '…'}, '…': '…'}; the check types"
-        " are ['…', '…']",
-        _PYDANTIC + " (a second key beside the check type)",
-    ),
-    (
-        _FILES_CHECKS,
-        "Input should be a valid dictionary or instance of PatchCheck",
-        "a check must be a single check-type key: '…'; the check types are ['…', '…']",
-        _PYDANTIC + " (a check that isn't a mapping)",
-    ),
-    (
-        _FILES_CHECKS,
-        "<check>: pattern '…' doesn't compile: missing ), unterminated subpattern at position 0",
-        "pattern doesn't compile: missing ), unterminated subpattern at position 0",
-        "Galaxy quotes the pattern in its message; lint doesn't",
-    ),
-    (
-        _FILES_CHECKS,
-        "<check>: selector '…' targets a root identity attribute",
-        "the selector targets a tool identity attribute",
-        "the identity attribute message is worded differently",
-    ),
-    (
-        _FILES_CHECKS,
-        "<check>: whitespace outside a quoted value in selector '…'",
-        "within must be a non-empty selector",
-        "a within of white space only: Galaxy's selector rule refuses the white space, lint reads it as empty",
-    ),
-    (
-        ("format: files", "format: ops"),
-        "<op>: position must be first, last, before:<path> or after:<path>, not '…'",
-        "position must be first, last, before:<child path> or after:<child path>",
-        "Galaxy quotes the position it refuses; lint says the anchor is a child path",
-    ),
-    (
-        ("format: files",),
-        "a patch file needs ops, an advisory or both",
-        "ops is required",
-        "this collection has no advisory-only files, so lint wants ops",
-    ),
-    (
-        ("format: files",),
-        "checks are only for a security file with ops or a mixed file with security ops, not a compat file",
-        _CHECKS_ON + " compat file",
-        "the same rule, worded differently",
-    ),
-    (
-        ("format: files",),
-        "checks are only for a security file with ops or a mixed file with security ops, not a python2to3 file",
-        _CHECKS_ON + " python2to3 file",
-        "the same rule, worded differently",
-    ),
-    (
-        ("format: files",),
-        "checks: Input should be a valid list",
-        "checks must be a non-empty list",
-        _PYDANTIC,
-    ),
-    (
-        ("format: files",),
-        "checks: List should have at least 1 item after validation, not 0",
-        "checks must be a non-empty list",
-        _PYDANTIC,
-    ),
-    (
-        ("format: files",),
-        "checks: Input should be a valid list",
-        _CHECKS_ON + " compat file",
-        "checks that aren't a list on a compat file: Galaxy reports the type first, lint the file's kind",
-    ),
-    (
-        ("format: files",),
-        "a mixed file needs ops of at least two kinds",
-        _CHECKS_ON + " mixed file without security ops",
-        "a mixed file of compat ops alone, with checks: Galaxy reports the single kind first, lint the checks (its"
-        " rules for mixed files are POLICY: it takes compat files only)",
-    ),
-)
-for _categories, _galaxy, _lint, _reason in _WORDED:
-    for _category in _categories:
-        ALLOWED[(_category, f"both refuse, worded differently: galaxy {_galaxy} / lint {_lint}")] = _reason
-for _category in ("format: files", "format: checks", "format: ops"):
-    ALLOWED[(_category, _LXML_ERROR)] = "lint appends lxml's error to 'invalid selector …'; Galaxy doesn't"
-
-# Galaxy refuses what lint takes, a rule Galaxy's validation added after lint's (a check path '', a pattern on a check
-# path that selects the root): Galaxy's message, with the location a file's refusal has ("format: files") and a check's
-# alone ("format: checks").
-_PHASE_3 = "phase 3: lint takes Galaxy's validation"
-for _galaxy in (
-    "absent: path must be non-empty (an ops selector such as command)",
-    "absent: a pattern needs a path below the tool root, not '…'",
-):
-    ALLOWED[("format: files", f"galaxy refuses, lint accepts: checks.N.{_galaxy}")] = _PHASE_3
-    ALLOWED[("format: checks", f"galaxy refuses, lint accepts: {_galaxy}")] = _PHASE_3
+ALLOWED: dict = {}
 
 
 def is_policy(message):
@@ -323,7 +176,7 @@ class Corpus:
     files: dict = field(default_factory=dict)  # key -> (item, data): files lint_patch is given
     evaluations: dict = field(default_factory=dict)  # key -> (item, data, root, kind, galaxy_series): evaluate_file
     check_runs: dict = field(default_factory=dict)  # key -> (item, root, check): checker.check_outcome
-    selectors: dict = field(default_factory=dict)  # selector -> item: _lint_selector
+    selectors: dict = field(default_factory=dict)  # selector -> item: each selector of the files
     tests_run: int = 0
     tests_failed: list = field(default_factory=list)
     deep: bool = False
@@ -371,30 +224,21 @@ class _Capture:
         if k not in self.corpus.check_runs:
             self.corpus.check_runs[k] = (self._id("check"), copy.deepcopy(root), copy.deepcopy(check))
 
-    def selector(self, target):
-        if isinstance(target, str):
-            self.corpus.selectors.setdefault(target, self._id("selector"))
-
     @contextlib.contextmanager
     def wrapped(self):
         originals = {
             (checker, "lint_patch"): checker.lint_patch,
             (checker, "evaluate_file"): checker.evaluate_file,
-            (checker, "_lint_selector"): checker._lint_selector,
             (checker, "check_outcome"): checker.check_outcome,
         }
 
-        def lint_patch(data):
+        def lint_patch(data, validation=None):
             self.file(data)
-            return originals[(checker, "lint_patch")](data)
+            return originals[(checker, "lint_patch")](data, validation)
 
         def evaluate_file(data, root, tool_path=None, galaxy_series=None, with_model=True, kind=None):
             self.evaluation(data, root, kind, galaxy_series, tool_path)
             return originals[(checker, "evaluate_file")](data, root, tool_path, galaxy_series, with_model, kind)
-
-        def lint_selector(where, target):
-            self.selector(target)
-            return originals[(checker, "_lint_selector")](where, target)
 
         def check_outcome(root, check):
             self.check_run(root, check)
@@ -403,7 +247,6 @@ class _Capture:
         replacements = {
             (checker, "lint_patch"): lint_patch,
             (checker, "evaluate_file"): evaluate_file,
-            (checker, "_lint_selector"): lint_selector,
             (checker, "check_outcome"): check_outcome,
         }
         for (module, name), fn in replacements.items():
@@ -464,6 +307,9 @@ def capture(deep=False):
                 contents.tmp.cleanup()
         after = Counter(evaluations=len(corpus.evaluations), check_runs=len(corpus.check_runs))
         corpus.deep_added = after - before
+    for item, data in corpus.files.values():
+        for target in _selector_paths(data) if isinstance(data, dict) else ():
+            corpus.selectors.setdefault(target, item)
     return corpus
 
 
@@ -481,7 +327,6 @@ class Report:
     compared: Counter = field(default_factory=Counter)  # category -> inputs compared
     differences: dict = field(default_factory=lambda: defaultdict(list))  # (category, signature) -> [(item, detail)]
     notes: list = field(default_factory=list)
-    refusals: dict = field(default_factory=lambda: defaultdict(list))  # category -> [(item, galaxy, lint)], both refuse
     corpus: Corpus | None = None
 
     def compare(self, category, item, signature=None, detail=""):
@@ -521,88 +366,39 @@ def _galaxy_validate(model, data):
         return None, galaxy_error(e)
 
 
+def galaxy_lines(data):
+    """Galaxy's verdict on a file's data as lint is to report it: each problem of validate_patch_data as
+    '<location>: <message>' (the message alone without a location), then what Galaxy ignores or drops in a file it
+    reads, as 'ignored by Galaxy: <what>', but the fields this collection carries for its own tools
+    (spec.CARRIED_FIELDS: param_model, deep lint's switch)."""
+    validation = G.validate_patch_data(data)
+    lines = [f"{p.location}: {p.message}" if p.location else p.message for p in validation.problems]
+    ignored = (*validation.ignored, *validation.dropped)
+    return lines + [f"ignored by Galaxy: {item}" for item in ignored if item not in spec.CARRIED_FIELDS]
+
+
 def compare_format(report, corpus):
-    ops, checks = {}, {}
-    for item, data in corpus.files.values():  # the repository's patch files among them
-        _, galaxy = _galaxy_validate(G.model.PatchFile, data) if isinstance(data, dict) else (None, "not a mapping")
-        lint = [e for e in checker.lint_patch(data) if not is_policy(e)]
-        _verdicts(report, "format: files", item, galaxy, lint)
-        if not isinstance(data, dict):
-            continue
-        for op in data.get("ops") if isinstance(data.get("ops"), list) else ():
-            ops.setdefault(_key(op), (item, op))
-        for check in data.get("checks") if isinstance(data.get("checks"), list) else ():
-            checks.setdefault(_key(check), (item, check))
-    for _, _, check in corpus.check_runs.values():
-        checks.setdefault(_key(check), ("checker.check_outcome", check))
-    for item, op in ops.values():
-        _, galaxy = _galaxy_validate(G.model.PatchOp, op)
-        lint = [e for e in checker._lint_op(0, op) if not is_policy(e)]
-        _verdicts(report, "format: ops", item, galaxy, lint)
-    for item, check in checks.values():
-        _, galaxy = _galaxy_validate(G.model.PatchCheck, check)
-        alone = {"kind": spec.SECURITY, "ops": [test_checker.SECURITY_OP], "checks": [check]}
-        lint = [e for e in checker._lint_checks(alone) if not is_policy(e)]
-        _verdicts(report, "format: checks", item, galaxy, lint)
+    """For each file (the repository's among them): lint reports every line of Galaxy's (files, wiring), and each other
+    line lint reports is a POLICY rule's (verdict), so lint refuses the file exactly when Galaxy or a POLICY rule does."""
+    for item, data in corpus.files.values():
+        galaxy, lint = galaxy_lines(data), checker.lint_patch(data)
+        rest = list(lint)
+        missing = [line for line in galaxy if line not in rest or rest.remove(line)]
+        detail = f"galaxy {galaxy!r}; lint {lint!r}"
+        report.compare(
+            "format: files", item, f"lint leaves out Galaxy's {normalize(missing[0])}" if missing else None, detail
+        )
+        others = [line for line in rest if not is_policy(line)]  # (each line counted against POLICY)
+        sig = f"lint reports what is neither Galaxy's nor a POLICY rule: {normalize(others[0])}" if others else None
+        report.compare("format: verdict", item, sig, detail)
 
 
-_GALAXY_WHERE = re.compile(r"^[\w.]+: ")  # galaxy_error's location
-_LINT_WHERE = re.compile(r"^(?:op|check|upstream|galaxy_change|provenance\.authored_against) N(?: \w+)?: ")
-_CONTAINER = re.compile(r"^(?:checks|ops)\.N(?:\.|: )")
-_CHECK_TYPE = re.compile(r"^(?:absent|present)(?=[.:])")
-_OP_TYPE = re.compile(r"^(?:replace_text|replace_element|add_element|remove_element)(?=[.:])")
-
-
-def galaxy_message(galaxy):
-    """Galaxy's first error without its location, normalized."""
-    return normalize(_GALAXY_WHERE.sub("", galaxy))
-
-
-def lint_message(message):
-    """A lint message without the op, check or entry it names, normalized."""
-    return _LINT_WHERE.sub("", normalize(message))
-
-
-def refusal_signature(galaxy, lint):
-    """None when Galaxy's first error is among lint's messages (both normalized, without where they point); else the
-    difference's signature: lint adding lxml's error to Galaxy's message, or both messages, Galaxy's location reduced to
-    the field (no check or op index, the check or op type as <check> or <op>)."""
-    theirs, ours = galaxy_message(galaxy), [lint_message(m) for m in lint]
-    if theirs in ours:
-        return None
-    if any(m.startswith(f"{theirs}: ") for m in ours):
-        return f"lint adds lxml's error to Galaxy's message {theirs}"
-    where = _OP_TYPE.sub("<op>", _CHECK_TYPE.sub("<check>", _CONTAINER.sub("", normalize(galaxy))))
-    return f"both refuse, worded differently: galaxy {where} / lint {ours[0]}"
-
-
-def _verdicts(report, category, item, galaxy, lint):
-    """Galaxy's verdict (its first error, or None) against lint's (its errors, POLICY left out). Where both refuse, they
-    agree only when Galaxy's first error is among lint's messages."""
-    if galaxy and lint:
-        report.refusals[category].append((item, galaxy, lint))
-        signature = refusal_signature(galaxy, lint)
-        report.compare(category, item, signature, f"galaxy {galaxy!r}; lint {lint!r}" if signature else "")
-    elif bool(galaxy) == bool(lint):
-        report.compare(category, item)
-    elif galaxy:
-        report.compare(category, item, f"galaxy refuses, lint accepts: {normalize(galaxy)}", galaxy)
-    else:
-        report.compare(category, item, f"lint refuses, galaxy accepts: {normalize(lint[0])}", lint[0])
-
-
-def galaxy_selector_error(path):
-    """Galaxy's selector validation of path (an ops selector), or None."""
-    try:
-        G.model._check_selector(path, element_op=False)
-    except ValueError as e:
-        return str(e)
-    return None
-
-
-def lint_selector_error(path):
-    errs = checker._lint_selector("s", path)
-    return errs[0].removeprefix("s: ") if errs else None
+def lint_selector_lines(path):
+    """The messages lint reports at the op's location for a file whose one op (replace_text) has path as its selector."""
+    op = {"replace_text": {"path": path, "old": "a", "new": "b", "occurrences": 1}}
+    prefix = "ops[0].replace_text: "
+    lines = checker.lint_patch({**copy.deepcopy(test_checker.BASE), "ops": [op]})
+    return [line.removeprefix(prefix) for line in lines if line.startswith(prefix)]
 
 
 _FUZZ_TOKENS = (
@@ -622,15 +418,14 @@ def fuzz_selectors(n=FUZZ_SIZE, seed=FUZZ_SEED):
 def _selector_paths(data):
     """Every selector of a patch file: ops' paths, parents and position children, checks' paths and withins."""
     out = []
-    for op in data.get("ops") or ():
-        for kind in spec.OP_KINDS:
-            body = op.get(kind) if isinstance(op, dict) else None
-            if isinstance(body, dict):
+    for op in data.get("ops") if isinstance(data.get("ops"), list) else ():
+        for kind, body in op.items() if isinstance(op, dict) else ():
+            if kind not in ("kind", "needed_from") and isinstance(body, dict):
                 out += [body[k] for k in ("path", "parent") if isinstance(body.get(k), str)]
                 position = body.get("position")
                 if isinstance(position, str) and position.partition(":")[0] in ("before", "after"):
                     out.append(position.partition(":")[2])
-    for check in data.get("checks") or ():
+    for check in data.get("checks") if isinstance(data.get("checks"), list) else ():
         for body in check.values() if isinstance(check, dict) else ():
             if isinstance(body, dict):
                 out += [body[k] for k in ("within", "path") if isinstance(body.get(k), str)]
@@ -638,6 +433,7 @@ def _selector_paths(data):
 
 
 def compare_selectors(report, corpus):
+    """Each selector: Galaxy's selector_problems against what lint reports for a file with an op on it (wiring)."""
     selectors = dict(corpus.selectors)
     for path in checker.iter_patch_files(ROOT):
         with open(path, encoding="utf-8") as f:
@@ -648,27 +444,18 @@ def compare_selectors(report, corpus):
     for category, items in runs:
         for path, item in items:
             try:
-                galaxy = galaxy_selector_error(path)
+                galaxy = list(G.selector_problems(path))
             except Exception as e:  # noqa: BLE001
-                galaxy = f"raises {type(e).__name__}"
+                galaxy = [f"raises {type(e).__name__}"]
             try:
-                lint = lint_selector_error(path)
+                lint = lint_selector_lines(path)
             except Exception as e:  # noqa: BLE001
-                lint = f"raises {type(e).__name__}"
-            detail = f"{path!r}: galaxy {galaxy!r}, lint {lint!r}"
-            if galaxy == lint:
-                report.compare(category, item)
-            elif bool(galaxy) != bool(lint):
-                side = f"galaxy refuses, lint accepts: {normalize(galaxy)}" if galaxy else None
-                report.compare(category, item, side or f"lint refuses, galaxy accepts: {normalize(lint)}", detail)
-            elif lint.startswith(f"{galaxy}: "):
-                report.compare(
-                    category, item, f"lint adds lxml's error to Galaxy's message {normalize(galaxy)}", detail
-                )
-            else:
-                report.compare(
-                    category, item, f"messages differ: galaxy {normalize(galaxy)} / lint {normalize(lint)}", detail
-                )
+                lint = [f"raises {type(e).__name__}"]
+            sig = None
+            if galaxy != lint:
+                sig = f"lint's messages aren't selector_problems: galaxy {[normalize(m) for m in galaxy]} / lint"
+                sig += f" {[normalize(m) for m in lint]}"
+            report.compare(category, item, sig, f"{path!r}: galaxy {galaxy!r}, lint {lint!r}")
 
 
 # ---- ops and checks ---------------------------------------------------------------------------
@@ -798,7 +585,7 @@ def _passes(fn, root, check):
 
 
 def _check_shape(check):
-    kind, body = engine.unpack_check(check)
+    kind, body = checker.check_body(check)
     return (
         kind + ("" if body.get("pattern") is not None else " without pattern") + (" within" if "within" in body else "")
     )
@@ -1036,16 +823,13 @@ def build_report(deep=False):
     return report
 
 
-def format_report(report, examples=3, messages=False):
-    """The report; with messages, both sides' messages for every input both refuse."""
+def format_report(report, examples=3):
+    """The report: each category's counts, and each difference's signature with examples."""
     lines = [*report.notes[:2], ""]
     for category in sorted(report.compared):
         n, d = report.compared[category], report.differ_count(category)
-        both = f" ({len(report.refusals[category])} refused by both)" if category in report.refusals else ""
         wiring = f" ({WIRING_NOTE})" if category in WIRING else ""
-        lines.append(f"{category}: {n} compared, {n - d} agree{both}, {d} differ{wiring}")
-        for item, galaxy, lint in report.refusals.get(category, []) if messages else ():
-            lines.append(f"  both refuse {item}: galaxy {galaxy!r}; lint {lint!r}"[:400])
+        lines.append(f"{category}: {n} compared, {n - d} agree, {d} differ{wiring}")
         for (c, signature), found in sorted(report.differences.items()):
             if c != category:
                 continue
@@ -1073,6 +857,9 @@ def stale_policy():
 # The categories that test wiring only (both sides run Galaxy's code): the printed report marks them.
 WIRING = frozenset(
     {
+        "format: files",
+        "selectors: repository",
+        "selectors: fuzz",
         "ops: state",
         "ops: units",
         "ops: patched tree",
@@ -1089,8 +876,7 @@ WIRING_NOTE = "wiring: both sides run Galaxy's code"
 # the categories every run compares something in
 CATEGORIES = (
     "format: files",
-    "format: ops",
-    "format: checks",
+    "format: verdict",
     "selectors: repository",
     "selectors: fuzz",
     "ops: state",
@@ -1149,7 +935,6 @@ class GalaxyParityTest(unittest.TestCase):
 
 if __name__ == "__main__":
     DEEP = "--deep" in sys.argv[1:]
-    MESSAGES = "--messages" in sys.argv[1:]
-    argv = [a for a in sys.argv if a not in ("--deep", "--messages")]
-    print(format_report(build_report(DEEP), messages=MESSAGES), flush=True)
+    argv = [a for a in sys.argv if a != "--deep"]
+    print(format_report(build_report(DEEP)), flush=True)
     unittest.main(argv=argv, verbosity=2)

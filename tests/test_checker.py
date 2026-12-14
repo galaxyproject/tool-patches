@@ -114,6 +114,57 @@ class StaticLintTest(unittest.TestCase):
     def test_base_is_clean(self):
         self.assertClean(patch())
 
+    # ---- Galaxy's verdict: its messages at its locations, and what it ignores or drops ----
+
+    def test_galaxy_problems_with_their_locations(self):
+        self.assertEqual(
+            checker.lint_patch(patch(format_version=2, kind="x")),
+            [
+                "format_version: Input should be 1",
+                "kind: Input should be 'python2to3', 'security', 'compat' or 'mixed'",
+                "kind must be one of ('compat',) in this collection",
+            ],
+        )
+        self.assertEqual(checker.lint_patch(patch(needed_from=26.1)), ["needed_from: Input should be a valid string"])
+        self.assertEqual(checker.lint_patch([1]), ["Input should be a valid dictionary or instance of PatchFile"])
+
+    def test_what_galaxy_ignores_is_reported(self):
+        self.assertEqual(checker.lint_patch(patch(origin="x")), ["ignored by Galaxy: origin"])
+        # param_model is carried for deep lint, which Galaxy doesn't know
+        self.assertClean(patch(param_model="unknown"))
+        # fields of Galaxy's format this collection doesn't take
+        self.assertEqual(checker.lint_patch(patch(fixes=["x"])), ["fixes isn't used in this collection"])
+
+    def test_policy_on_top_of_galaxys_format(self):
+        self.assertEqual(
+            checker.lint_patch(patch(reproducibility_doc="TODO")),
+            ["reproducibility_doc is blank or a placeholder (TODO)"],
+        )
+        self.assertEqual(checker.lint_patch(patch(param_model="same")), ["param_model may only be 'unknown'"])
+        # a compat op touching requirements: Galaxy wants changes_requirements: true, which this collection doesn't take
+        op = {"replace_text": {"path": ".//requirements/requirement", "old": "1.0", "new": "1.1", "occurrences": 1}}
+        self.assertEqual(checker.lint_patch(patch(ops=[op])), ["changes_requirements must be True for these ops"])
+        self.assertEqual(
+            checker.lint_patch(patch(ops=[op], changes_requirements=True)),
+            ["changes_requirements isn't used in this collection"],
+        )
+
+    def test_remove_element_is_galaxys(self):
+        op = {"remove_element": {"path": "inputs/param/validator", "old": "<validator/>", "occurrences": 1}}
+        self.assertEqual(
+            [e for e in checker.lint_patch(patch(ops=[op])) if "op" in e and "reproducibility" not in e], []
+        )
+
+    def test_the_files_bytes(self):
+        # Galaxy reads the YAML itself: a duplicate key is an error, as is YAML that doesn't parse
+        data, errs = checker.lint_file(b"format_version: 1\nformat_version: 1\n")
+        self.assertIsNone(data)
+        self.assertEqual(len(errs), 1)
+        self.assertTrue(errs[0].startswith("duplicate key 'format_version'"), errs)
+        data, errs = checker.lint_file(b"ops: [\n")
+        self.assertIsNone(data)
+        self.assertEqual(len(errs), 1)
+
     # ---- upstream entries ----
 
     def test_merge_state_per_entry(self):
@@ -121,8 +172,12 @@ class StaticLintTest(unittest.TestCase):
         self.assertClean(patch(upstream=[upstream(), upstream(pr=8, merge_state="mismatch")]))
 
     def test_merge_state_values(self):
-        self.assertProblem(patch(upstream=[upstream(merge_state="already_applied")]), "merge_state must be one of")
-        self.assertProblem(patch(upstream=[upstream(merge_state="skipped")]), "merge_state must be one of")
+        # Galaxy reads an unknown merge_state as mismatch, and says so
+        for state in ("already_applied", "skipped"):
+            self.assertProblem(
+                patch(upstream=[upstream(merge_state=state)]),
+                f"ignored by Galaxy: upstream[0].merge_state {state!r} (read as 'mismatch')",
+            )
 
     def test_subset_needs_dropped_or_variant(self):
         self.assertProblem(patch(upstream=[upstream(subset=True)]), "subset: true needs dropped")
@@ -138,19 +193,44 @@ class StaticLintTest(unittest.TestCase):
         )
 
     def test_dropped_and_variant_non_empty_strings(self):
-        self.assertProblem(patch(upstream=[upstream(subset=True, dropped="")]), "dropped must be a non-empty string")
-        self.assertProblem(patch(upstream=[upstream(subset=True, variant=" ")]), "variant must be a non-empty string")
-        self.assertProblem(patch(upstream=[upstream(subset=True, dropped=["x"])]), "dropped must be a non-empty string")
+        # Galaxy drops an entry whose note isn't a non-empty string; lint refuses one of white space only
+        self.assertProblem(
+            patch(upstream=[upstream(subset=True, dropped="")]),
+            "ignored by Galaxy: upstream[0] dropped (dropped: String should have at least 1 character)",
+        )
+        self.assertProblem(patch(upstream=[upstream(subset=True, variant=" ")]), "upstream 0: variant is blank")
+        self.assertProblem(
+            patch(upstream=[upstream(subset=True, dropped=["x"])]),
+            "ignored by Galaxy: upstream[0] dropped (dropped: Input should be a valid string)",
+        )
 
     def test_unknown_upstream_key(self):
-        self.assertProblem(patch(upstream=[upstream(state="applied")]), "upstream 0: needs")
+        self.assertEqual(
+            checker.lint_patch(patch(upstream=[upstream(state="applied")])), ["ignored by Galaxy: upstream[0].state"]
+        )
+
+    def test_merge_commit_is_the_full_sha(self):
+        # Galaxy takes 7 to 40 hex digits; this collection writes the full sha, as provenance does
+        self.assertEqual(
+            checker.lint_patch(patch(upstream=[upstream(merge_commit=SHA[:11])])),
+            ["upstream 0: merge_commit must be the full sha, 40 lowercase hex digits"],
+        )
+        self.assertProblem(patch(upstream=[upstream(merge_commit="xyz")]), "ignored by Galaxy: upstream[0] dropped")
 
     # ---- reproducibility_reason and galaxy_change (rules Galaxy's lenient loading left to lint) ----
 
     def test_reproducibility_reason_non_empty(self):
         self.assertClean(patch(reproducibility_reason="Jobs write the same bytes."))
-        for bad in ("", "  ", "TODO", 5, ["a reason"]):
-            self.assertProblem(patch(reproducibility_reason=bad), "reproducibility_reason must be a non-empty string")
+        for bad in ("", "  ", "TODO"):
+            self.assertIn(
+                "reproducibility_reason is blank or a placeholder (TODO)",
+                checker.lint_patch(patch(reproducibility_reason=bad)),
+            )
+        for bad in (5, ["a reason"]):
+            self.assertProblem(
+                patch(reproducibility_reason=bad),
+                "ignored by Galaxy: reproducibility_reason dropped (Input should be a valid string)",
+            )
 
     def test_galaxy_change_required(self):
         self.assertProblem(patch(galaxy_change=None), "galaxy_change is required")
@@ -161,7 +241,11 @@ class StaticLintTest(unittest.TestCase):
             {"repo": "galaxyproject/galaxy"},
             {"repo": "galaxyproject/galaxy", "pr": 25005, "commit": "64360a61721"},
         ):
-            self.assertProblem(patch(galaxy_change=[entry]), "galaxy_change 0: needs repo and exactly one of")
+            self.assertEqual(
+                checker.lint_patch(patch(galaxy_change=[entry])),
+                ["galaxy_change 0: needs exactly one of pr and commit"],
+            )
+        self.assertProblem(patch(galaxy_change=[{"repo": "galaxy", "pr": 1}]), "ignored by Galaxy: galaxy_change[0]")
 
     # ---- provenance ----
 
@@ -174,11 +258,11 @@ class StaticLintTest(unittest.TestCase):
         self.assertProblem(patch(provenance={"authored_against": [authored()], "origin": "x"}), "unknown key origin")
 
     def test_provenance_keys_are_strings(self):
-        # YAML 1.1 reads an unquoted on: as True and 2026: as an int; Galaxy refuses non-string provenance keys.
+        # YAML 1.1 reads an unquoted on: as True and 2026: as an int; Galaxy drops provenance with non-string keys
         for key in (True, 2026):
             self.assertProblem(
                 patch(provenance={"authored_against": [authored()], key: "x"}),
-                f"provenance: key {key!r} must be a string; quote it",
+                "ignored by Galaxy: provenance dropped (",
             )
 
     def test_authored_against_git(self):
@@ -208,39 +292,41 @@ class StaticLintTest(unittest.TestCase):
     # ---- op selectors ----
 
     def test_op_selector(self):
+        # Galaxy's selector rules, with Galaxy's messages at the op's location
         op = BASE["ops"][0]["replace_text"]
         for path in ("@name", "command["):
             data = patch(ops=[{"replace_text": {**op, "path": path}}])
-            self.assertProblem(data, f"op 0: invalid selector {path!r}")
+            self.assertEqual(checker.lint_patch(data), [f"ops[0].replace_text: invalid selector {path!r}"])
         for path in ("{", "{}", "{a"):
             data = patch(ops=[{"replace_text": {**op, "path": path}}])
-            self.assertProblem(data, f"op 0: namespaced name outside a quoted value in selector {path!r}")
+            self.assertProblem(
+                data, f"ops[0].replace_text: namespaced name outside a quoted value in selector {path!r}"
+            )
 
     def test_op_selector_tag_names(self):
-        # a step after one that selects nothing is never compared, so lxml's own parse doesn't see its tag name
         op = BASE["ops"][0]["replace_text"]
         data = patch(ops=[{"replace_text": {**op, "path": "inputs/param x"}}])
-        self.assertProblem(data, "op 0: whitespace outside a quoted value in selector 'inputs/param x'")
+        self.assertProblem(data, "ops[0].replace_text: whitespace outside a quoted value in selector 'inputs/param x'")
         add = {"add_element": {"parent": " inputs", "new": "<x/>", "position": "last", "occurrences": 1}}
-        self.assertProblem(patch(ops=[add]), "op 0: whitespace outside a quoted value in selector ' inputs'")
+        self.assertProblem(
+            patch(ops=[add]), "ops[0].add_element: whitespace outside a quoted value in selector ' inputs'"
+        )
         for path, name in (("inputs/9x", "9x"), ("inputs/1a", "1a"), ("inputs/param[1a]", "1a")):
             data = patch(ops=[{"replace_text": {**op, "path": path}}])
-            self.assertProblem(data, f"op 0: invalid tag name {name!r} in selector {path!r}")
-        add = {"add_element": {"parent": "inputs/{a}", "new": "<x/>", "position": "last", "occurrences": 1}}
-        self.assertProblem(patch(ops=[add]), "op 0: namespaced name outside a quoted value in selector 'inputs/{a}'")
+            self.assertProblem(data, f"ops[0].replace_text: invalid tag name {name!r} in selector {path!r}")
 
     def test_position_child_selector(self):
-        # the child path of before:/after: is validated as op paths are
+        # the child path of before:/after: is a selector like any other (Galaxy's rules, at the op's location)
         def add(position):
             body = {"parent": "inputs", "new": '<param name="y" type="text"/>', "position": position, "occurrences": 1}
             return patch(ops=[{"add_element": body}])
 
         for position, problem in (
-            ("before:param[", "op 0 position: invalid selector 'param['"),
-            ("after:param/1a", "op 0 position: invalid tag name '1a' in selector 'param/1a'"),
-            ("after:param[@type!='data']", "op 0 position: '!=' is not supported by lxml's ElementPath"),
-            ("before:param[@1x]", "op 0 position: invalid attribute name '1x' in selector 'param[@1x]'"),
-            ("before:param x", "op 0 position: whitespace outside a quoted value in selector 'param x'"),
+            ("before:param[", "ops[0].add_element: invalid selector 'param['"),
+            ("after:param/1a", "ops[0].add_element: invalid tag name '1a' in selector 'param/1a'"),
+            ("after:param[@type!='data']", "ops[0].add_element: '!=' is not supported by lxml's ElementPath"),
+            ("before:param[@1x]", "ops[0].add_element: invalid attribute name '1x' in selector 'param[@1x]'"),
+            ("before:param x", "ops[0].add_element: whitespace outside a quoted value in selector 'param x'"),
         ):
             self.assertProblem(add(position), problem)
         for position in ("first", "last", "before:param[@name='x']", "after:param[1]", "after:param[@name='a b']"):
@@ -248,9 +334,18 @@ class StaticLintTest(unittest.TestCase):
         # the parent itself is no child to insert next to
         for position in ("before:.", "after:.[@a]", "before:[1]"):
             self.assertProblem(
-                add(position), "op 0: position must be first, last, before:<child path> or after:<child path>"
+                add(position),
+                f"ops[0].add_element: position must be first, last, before:<path> or after:<path>, not {position!r}",
             )
         self.assertFalse(any("position" in e for e in checker.lint_patch(add("after:./param"))))
+
+    def test_position_is_written_out(self):
+        # Galaxy reads a missing position as last; this collection writes it out
+        body = {"parent": "inputs", "new": '<param name="y" type="text"/>', "occurrences": 1}
+        self.assertEqual(
+            checker.lint_patch(patch(ops=[{"add_element": body}])),
+            ["op 0: add_element's position is written out (first, last, before:<path> or after:<path>)"],
+        )
 
     def test_authored_against_kind_only_in_mixed_file(self):
         self.assertProblem(
@@ -295,7 +390,11 @@ class ReasonBelowProposalTest(unittest.TestCase):
         self.assertIsNone(checker.reason_below_proposal(dict(data, ops=[VALIDATOR_OP])))
 
     def test_python2to3_file_is_exempt(self):
-        self.assertIsNone(checker.reason_below_proposal(patch(kind="python2to3", reproducibility_reason=None)))
+        data = patch(kind="python2to3", needed_from=None, reproducibility_reason=None)
+        self.assertEqual(
+            checker.galaxy_propose_level(galaxy_patches.validate_patch_data(data).patch.ops), "unusual_inputs"
+        )
+        self.assertIsNone(checker.reason_below_proposal(data))
 
     def test_mixed_file_governs_only_its_security_ops(self):
         ops = [dict(kind="security", **VALIDATOR_OP), dict(kind="compat", **COMMAND_OP)]
@@ -348,9 +447,13 @@ class ReasonBelowProposalTest(unittest.TestCase):
             ),
             (op("replace_text", path="help", old="a", new="b"), "ordinary_inputs"),
         ]
+
+        def model(o):
+            return galaxy_patches.model.PatchOp.model_validate(o)
+
         for o, level in cases:
-            self.assertEqual(checker.galaxy_propose_level([o]), level, o)
-        self.assertEqual(checker.galaxy_propose_level([VALIDATOR_OP, COMMAND_OP]), "unusual_inputs")
+            self.assertEqual(checker.galaxy_propose_level([model(o)]), level, o)
+        self.assertEqual(checker.galaxy_propose_level([model(VALIDATOR_OP), model(COMMAND_OP)]), "unusual_inputs")
 
     def test_ops_other_rules_refuse_are_not_judged(self):
         data = patch(reproducibility_reason=None, ops=[{"replace_text": dict(COMMAND_OP["replace_text"], path="{")}])
@@ -381,36 +484,53 @@ class ChecksLintTest(unittest.TestCase):
         self.assertChecksClean(data)
 
     def test_refused_elsewhere(self):
-        self.assertCheckProblem(patch(checks=[check()]), "may carry checks; this is a compat file")
+        refused = "checks are only for a security file with ops or a mixed file with security ops, not a"
+        self.assertCheckProblem(patch(checks=[check()]), f"{refused} compat file")
         data = mixed([authored(kind="compat")])
         data["ops"] = data["ops"][1:]
         data["checks"] = [check()]
-        self.assertCheckProblem(data, "this is a mixed file without security ops")
-        self.assertCheckProblem(security(check(), ops=None), "this is a security file without ops")
-        self.assertCheckProblem(patch(kind="python2to3", checks=[check()]), "this is a python2to3 file")
+        self.assertCheckProblem(data, f"{refused} mixed file without security ops")
+        self.assertCheckProblem(security(check(), ops=None), f"{refused} security file without ops")
+        self.assertCheckProblem(patch(kind="python2to3", checks=[check()]), f"{refused} python2to3 file")
         # the compat file a collection holds today: refused however the checks are written
         self.assertEqual(len(self.check_problems(patch(checks="x"))), 1)
 
     def test_non_empty_list(self):
-        self.assertCheckProblem(security(checks=[]), "checks must be a non-empty list")
-        self.assertCheckProblem(security(checks={"absent": check()["absent"]}), "checks must be a non-empty list")
+        self.assertCheckProblem(security(checks=[]), "checks: List should have at least 1 item after validation, not 0")
+        self.assertCheckProblem(security(checks={"absent": check()["absent"]}), "checks: Input should be a valid list")
 
     def test_one_check_type(self):
-        self.assertCheckProblem(security({"exists": check()["absent"]}), "check 0: unknown check exists")
-        self.assertCheckProblem(security({**check(), "kind": "security"}), "check 0: a check must be a single")
-        self.assertCheckProblem(security(check(), "absent"), "check 1: a check must be a single")
+        self.assertEqual(
+            self.check_problems(security({"exists": check()["absent"]})),
+            ["checks[0].exists: Extra inputs are not permitted"],
+        )
+        self.assertCheckProblem(
+            security({**check(), "kind": "security"}), "checks[0].kind: Extra inputs are not permitted"
+        )
+        self.assertCheckProblem(
+            security(check(), "absent"), "checks[1]: Input should be a valid dictionary or instance of PatchCheck"
+        )
 
     def test_exact_fields(self):
         body = check()["absent"]
-        for bad in ({k: v for k, v in body.items() if k != "reason"}, {**body, "flags": "i"}, None):
-            self.assertCheckProblem(security({"absent": bad}), "check 0 absent: fields must be ['path', 'pattern'")
+        for bad, message in (
+            ({k: v for k, v in body.items() if k != "reason"}, "checks[0].absent.reason: Field required"),
+            ({**body, "flags": "i"}, "checks[0].absent.flags: Extra inputs are not permitted"),
+            (None, "checks[0]: a check needs exactly one of absent, present"),
+        ):
+            self.assertEqual(self.check_problems(security({"absent": bad})), [message])
 
     def test_fields_are_strings(self):
-        for k in spec.CHECK_FIELDS["absent"]:
-            self.assertCheckProblem(security({"absent": {**check()["absent"], k: 1}}), f"check 0: {k} must be a string")
+        for k in ("path", "pattern", "reason"):
+            self.assertCheckProblem(
+                security({"absent": {**check()["absent"], k: 1}}),
+                f"checks[0].absent.{k}: Input should be a valid string",
+            )
         for k in spec.CHECK_ORDER:
             body = {**present("validator", "x", within=".//param")["present"], k: 1}
-            self.assertCheckProblem(security({"present": body}), f"check 0: {k} must be a string")
+            self.assertCheckProblem(
+                security({"present": body}), f"checks[0].present.{k}: Input should be a valid string"
+            )
 
     def test_present_fields(self):
         self.assertChecksClean(
@@ -418,22 +538,25 @@ class ChecksLintTest(unittest.TestCase):
         )
         self.assertChecksClean(security(present(".//param[@name='sample_name']/sanitizer[1][@invalid_char='']")))
         self.assertChecksClean(security(present("validator", "x", within=".//param[@type='text']")))
-        message = (
-            "check 0 present: fields must be ['within', 'path', 'pattern', 'reason'] (within and pattern optional)"
-        )
-        for body in ({"path": "validator"}, {"reason": "r"}, {**present("validator")["present"], "flags": "i"}):
+        for body, message in (
+            ({"path": "validator"}, "checks[0].present.reason: Field required"),
+            ({"reason": "r"}, "checks[0].present.path: Field required"),
+            (
+                {**present("validator")["present"], "flags": "i"},
+                "checks[0].present.flags: Extra inputs are not permitted",
+            ),
+        ):
             self.assertCheckProblem(security({"present": body}), message)
 
     def test_absent_without_pattern(self):
         self.assertChecksClean(security(guard("inputs//param[@name='sample_name']/sanitizer[@sanitize]")))
         self.assertChecksClean(security(guard("options[@sanitize]"), check()))
-        message = "check 0 absent: fields must be ['path', 'pattern', 'reason'] (pattern optional)"
-        for body in ({"reason": "r"}, {"path": "command"}, {**guard("command")["absent"], "flags": "i"}):
-            self.assertCheckProblem(security({"absent": body}), message)
+        # without a pattern, a check may read the tool root
+        self.assertChecksClean(security(guard(".")))
         within = {"within": ".", **guard("command")["absent"]}
-        self.assertCheckProblem(security({"absent": within}), "check 0: within is only for present checks")
-        self.assertCheckProblem(security(guard("sanitizer[")), "check 0: invalid selector 'sanitizer['")
-        self.assertCheckProblem(security(guard("command", reason="TODO")), "check 0: reason must be a non-empty")
+        self.assertCheckProblem(security({"absent": within}), "checks[0].absent.within: Extra inputs are not permitted")
+        self.assertCheckProblem(security(guard("sanitizer[")), "checks[0].absent: invalid selector 'sanitizer['")
+        self.assertCheckProblem(security(guard("command", reason="TODO")), "check 0: reason is blank or a placeholder")
 
     def test_present_reads_the_first_sanitizer(self):
         def message(field):
@@ -480,78 +603,89 @@ class ChecksLintTest(unittest.TestCase):
         self.assertEqual([e.getparent().getparent().get("name") for e in two.findall(".//sanitizer[1]/valid")], ["y"])
 
     def test_pattern_non_empty(self):
-        self.assertCheckProblem(security(check(pattern="")), "check 0: pattern must be non-empty")
-        self.assertCheckProblem(security(present("validator", "")), "check 0: pattern must be non-empty")
+        message = "pattern: String should have at least 1 character"
+        self.assertCheckProblem(security(check(pattern="")), f"checks[0].absent.{message}")
+        self.assertCheckProblem(security(present("validator", "")), f"checks[0].present.{message}")
 
     def test_within(self):
         self.assertCheckProblem(
-            security({"absent": {"within": ".//param", **check()["absent"]}}), "check 0: within is only for present"
+            security({"absent": {"within": ".//param", **check()["absent"]}}),
+            "checks[0].absent.within: Extra inputs are not permitted",
         )
-        for within in ("", " "):
-            self.assertCheckProblem(
-                security(present("validator", within=within)), "check 0: within must be a non-empty selector"
-            )
+        self.assertCheckProblem(
+            security(present("validator", within="")),
+            "checks[0].present.within: String should have at least 1 character",
+        )
+        self.assertCheckProblem(
+            security(present("validator", within=" ")),
+            "checks[0].present: whitespace outside a quoted value in selector ' '",
+        )
         for within in ("param[", "@name"):
             self.assertCheckProblem(
-                security(present("validator", within=within)), f"check 0 within: invalid selector {within!r}"
+                security(present("validator", within=within)), f"checks[0].present: invalid selector {within!r}"
             )
         self.assertCheckProblem(
             security(present("validator", within="{")),
-            "check 0 within: namespaced name outside a quoted value in selector '{'",
+            "checks[0].present: namespaced name outside a quoted value in selector '{'",
         )
-        self.assertCheckProblem(security(present("validator", within="./@id")), "check 0 within: the selector targets")
+        self.assertCheckProblem(
+            security(present("validator", within="./@id")),
+            "checks[0].present: selector './@id' targets a root identity attribute",
+        )
 
     def test_pattern_compiles(self):
-        self.assertCheckProblem(security(check(pattern="(?<!'\\$input")), "check 0: pattern doesn't compile:")
+        self.assertCheckProblem(security(check(pattern="(?<!'\\$input")), "doesn't compile: missing ), unterminated")
         self.assertChecksClean(security(check(pattern="(?i)\\$INPUT")))
 
     def test_path_is_an_ops_selector(self):
-        for path in ("command[", "//command", "/command"):
-            self.assertCheckProblem(security(check(path=path)), f"check 0: invalid selector {path!r}")
-        self.assertCheckProblem(security(check(path="./@id")), "check 0: the selector targets a tool identity")
-        self.assertCheckProblem(security(check(path="@name")), "check 0: invalid selector '@name'")
+        for path in ("command[", "//command", "/command", "@name"):
+            self.assertCheckProblem(security(check(path=path)), f"checks[0].absent: invalid selector {path!r}")
+        self.assertCheckProblem(
+            security(check(path="./@id")), "checks[0].absent: selector './@id' targets a root identity attribute"
+        )
         for path in ("{", "{}", "{a", "{urn:x}command"):  # tool XML has no namespaced names
             self.assertCheckProblem(
-                security(check(path=path)), f"check 0: namespaced name outside a quoted value in selector {path!r}"
+                security(check(path=path)),
+                f"checks[0].absent: namespaced name outside a quoted value in selector {path!r}",
             )
-        for path in (".", "", "./command", "configfiles/configfile", "outputs/data[@name='out']/filter"):
+        for path in ("./command", "configfiles/configfile", "outputs/data[@name='out']/filter"):
             self.assertChecksClean(security(check(path=path)))
+        # Galaxy refuses an empty path, and a pattern on a path that selects the tool root, whose own text is only the
+        # white space before its first child
+        self.assertEqual(
+            self.check_problems(security(check(path=""))),
+            ["checks[0].absent: path must be non-empty (an ops selector such as command)"],
+        )
+        for path in (".", "./.", "inputs/.."):
+            self.assertEqual(
+                self.check_problems(security(check(path=path))),
+                [f"checks[0].absent: a pattern needs a path below the tool root, not {path!r}"],
+            )
+        self.assertEqual(
+            self.check_problems(security(present("..", "x", within="inputs"))),
+            ["checks[0].present: a pattern needs a path below the tool root, not '..' within 'inputs'"],
+        )
 
     def test_selector_tag_names(self):
-        # every tag name a step names, predicates included, is one lxml accepts; attribute names, compared values,
-        # positions and functions aren't tag names
         for path, name in (("inputs/9x", "9x"), ("inputs/param/1a", "1a"), ("inputs/param[1a]", "1a")):
             message = f"invalid tag name {name!r} in selector {path!r}"
-            self.assertCheckProblem(security(check(path=path)), f"check 0: {message}")
-            self.assertCheckProblem(security(guard(path)), f"check 0: {message}")
-            self.assertCheckProblem(security(present("validator", within=path)), f"check 0 within: {message}")
+            self.assertCheckProblem(security(check(path=path)), f"checks[0].absent: {message}")
+            self.assertCheckProblem(security(present("validator", within=path)), f"checks[0].present: {message}")
         for path in (
             ".//sanitizer[valid][@sanitize]",
             "inputs/param[1]",
             "inputs/param[last()-1]",
             "inputs/param[@name='1a']",
-            "inputs//param[@type='text']/sanitizer[@sanitize='False']",
             "inputs/param[@name='a!=b']",
             "inputs/*/param[.='x']",
         ):
             self.assertChecksClean(security(guard(path)))
-            self.assertEqual(checker._lint_selector("op", path), [])
-
-    def test_selector_that_doesnt_tokenize(self):
-        # lxml's parse accepts these where the step before selects nothing; ElementPath's tokenizer refuses the prefix
-        for path, prefix in (("inputs/param[@x:y]", "x"),):
-            message = f"invalid selector {path!r}: prefix {prefix!r} not found in prefix map"
-            self.assertEqual(self.check_problems(security(check(path=path))), [f"check 0: {message}"])
-            self.assertEqual(
-                self.check_problems(security(present("validator", within=path))), [f"check 0 within: {message}"]
-            )
 
     def test_not_equal_refused(self):
         path = "inputs//param[@type!='data']/sanitizer[1]"
         message = f"'!=' is not supported by lxml's ElementPath (it matches nothing): {path}"
-        self.assertEqual(self.check_problems(security(present(path))), [f"check 0: {message}"])
-        self.assertEqual(self.check_problems(security(guard(path))), [f"check 0: {message}"])
-        self.assertEqual(checker._lint_selector("op 0", path), [f"op 0: {message}"])
+        self.assertEqual(self.check_problems(security(present(path))), [f"checks[0].present: {message}"])
+        self.assertEqual(self.check_problems(security(guard(path))), [f"checks[0].absent: {message}"])
         # lxml's ElementPath matches nothing with it, even where an XPath reading would match
         tool = galaxy_patches.xmlutil.parse_fragment(
             '<tool><inputs><param name="x" type="text"><sanitizer/></param></inputs></tool>'
@@ -559,42 +693,16 @@ class ChecksLintTest(unittest.TestCase):
         self.assertEqual(tool.findall(path), [])
 
     def test_whitespace_outside_quotes(self):
-        # lxml parses these and raises "Empty tag name" only when it evaluates them; [@name = 'x'] works in lxml, but
-        # selectors keep one form
-        for path in ("inputs/param x", "inputs ", " inputs", "inputs/param[@name = 'x']", "inputs/\tparam", "a\nb"):
+        for path in ("inputs/param x", "inputs/param[@name = 'x']"):
             message = f"whitespace outside a quoted value in selector {path!r}"
-            self.assertIn(f"check 0: {message}", self.check_problems(security(guard(path))))
-            self.assertIn(
-                f"check 0 within: {message}", self.check_problems(security(present("validator", within=path)))
-            )
-            self.assertIn(f"op 0: {message}", checker._lint_selector("op 0", path))
+            self.assertIn(f"checks[0].absent: {message}", self.check_problems(security(guard(path))))
         for path in ("inputs/param[@name='a b']", 'inputs/param[@name="a b"]', 'inputs/param[@name="it\'s x"]'):
-            self.assertEqual(checker._lint_selector("op 0", path), [])
             self.assertChecksClean(security(guard(path)))
 
     def test_attribute_names(self):
         for path, name in (("inputs/param[@1x]", "1x"), ("inputs/param[@1x='v']/validator", "1x")):
             message = f"invalid attribute name {name!r} in selector {path!r}"
-            self.assertEqual(self.check_problems(security(guard(path))), [f"check 0: {message}"])
-            self.assertEqual(checker._lint_selector("op 0", path), [f"op 0: {message}"])
-        self.assertEqual(
-            checker._lint_selector("op 0", "inputs/param[@{]"),
-            ["op 0: namespaced name outside a quoted value in selector 'inputs/param[@{]'"],
-        )
-
-    def test_namespaced_names(self):
-        # tool XML has no namespaced names; a quote inside the braces would hide what follows from the whitespace scan
-        for path in ("{urn:'x}param x", "{urn:x}inputs/{urn:x}param", "inputs/param[@{urn:x}name]", "inputs/{"):
-            self.assertIn(
-                f"op 0: namespaced name outside a quoted value in selector {path!r}",
-                checker._lint_selector("op 0", path),
-            )
-            self.assertIn(
-                f"check 0: namespaced name outside a quoted value in selector {path!r}",
-                self.check_problems(security(guard(path))),
-            )
-        for path in ("inputs/param[@value='{x}']", 'inputs/param[@value="a{b"]'):
-            self.assertEqual(checker._lint_selector("op 0", path), [])
+            self.assertEqual(self.check_problems(security(guard(path))), [f"checks[0].absent: {message}"])
 
     def test_needs_a_content_to_be_evaluated_on(self):
         # a mixed file whose contents are all for its compat unit: its checks would be evaluated on nothing
@@ -661,13 +769,16 @@ class ChecksLintTest(unittest.TestCase):
             self.assertIn(message, errs[0])
 
     def test_reason(self):
-        for reason in ("", " ", "TODO"):
-            self.assertCheckProblem(security(check(reason=reason)), "check 0: reason must be a non-empty string")
+        for reason in (" ", "TODO"):
+            self.assertEqual(
+                self.check_problems(security(check(reason=reason))),
+                ["check 0: reason is blank or a placeholder (TODO); say what the check guards against"],
+            )
+        self.assertCheckProblem(
+            security(check(reason="")), "checks[0].absent.reason: String should have at least 1 character"
+        )
 
 
-# Galaxy's test fixture identifier_single_unsanitized, and its "fixed" form, which replaces only dots (the example in
-# docs/format.md#checks); then a made-up fix with a real cleaning call, and the check that steps over that call
-# (CONTRIBUTING.md#write-a-check).
 IDENTIFIER = r"\$[!*]?[{(\[]?[ \t]*input1\.element_identifier\b"
 IDENTIFIER_CHECK = {
     "absent": {
