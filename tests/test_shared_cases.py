@@ -357,14 +357,14 @@ POLICY_CASES: tuple = (
     ("subset needs a note", _compat(upstream=_upstream(subset=True)), "upstream[0]: subset: true needs dropped (what the patch leaves out, and why) or variant (how the fix differs from upstream's), or both"),
     ("a note only with subset", _compat(upstream=_upstream(dropped="the tests")), "upstream[0]: dropped only go with subset: true"),
     ("a blank note", _compat(upstream=_upstream(subset=True, variant=" ")), "upstream[0]: variant is blank"),
-    ("reproducibility_doc TODO", _compat(reproducibility_doc="TODO"), "reproducibility_doc is blank or a placeholder (TODO)"),
-    ("reproducibility_reason TODO", _compat(reproducibility_reason="TODO"), "reproducibility_reason is blank or a placeholder (TODO)"),
-    ("below the proposed level", _without("reproducibility_reason"), "reproducibility below the proposed 'unusual_inputs' needs reproducibility_reason"),
+    ("reproducibility_doc TODO", _compat(reproducibility_doc="TODO"), "reproducibility_doc: reproducibility_doc is blank or a placeholder (TODO)"),
+    ("reproducibility_reason TODO", _compat(reproducibility_reason="TODO"), "reproducibility_reason: reproducibility_reason is blank or a placeholder (TODO)"),
+    ("below the proposed level", _without("reproducibility_reason"), "reproducibility_reason: reproducibility below the proposed 'unusual_inputs' needs reproducibility_reason"),
     ("position written out", _compat(ops=[_ADD]), "ops[0]: add_element's position is written out (first, last, before:<path> or after:<path>)"),
-    ("param_model only unknown", _compat(param_model="same"), "param_model may only be 'unknown'"),
+    ("param_model only unknown", _compat(param_model="same"), "param_model: param_model may only be 'unknown'"),
     ("the first sanitizer", _security({"present": {"path": "inputs/param/sanitizer", "reason": "No sanitizer."}}), "checks[0]: a param's first <sanitizer> is the only one Galaxy reads: write sanitizer[1] (first predicate) in path"),
     ("a check reason TODO", _security({"absent": dict(_CHECK["absent"], reason="TODO")}), "checks[0]: reason is blank or a placeholder (TODO); say what the check guards against"),
-    ("checks need a content", _mixed_for_compat_only(), "checks need an authored_against content without kind or with kind: security to be evaluated on"),
+    ("checks need a content", _mixed_for_compat_only(), "checks: checks need an authored_against content without kind or with kind: security to be evaluated on"),
 )  # fmt: skip
 
 
@@ -396,6 +396,26 @@ class SharedCasesTest(unittest.TestCase):
                     },
                 }
                 self.assertEqual(got, want)
+
+    def test_an_undo_mismatch_without_the_later_op(self):
+        # Galaxy's unit loop always names the op that undid the earlier one (op_index); a mismatch without it, built
+        # here by hand, is kept and worded without it
+        G = galaxy_patches
+        mismatch_entry = getattr(checker, "mismatch_entry", None) or checker.engine.mismatch_entry
+        tree = G.xmlutil.parse_fragment(TOOL).getroottree()
+        security = G.UnitEvaluation("security", (0,), G.UnitResult(G.engine.APPLIED), tree)
+        for op_index, op, later in ((None, None, "a later compat op"), (1, 2, "op 2 (compat)")):
+            with self.subTest(op_index=op_index):
+                undo = G.UnitMismatch(
+                    G.MismatchReason.UNDOES_EARLIER_UNIT, op_index=op_index, earlier_unit="security", earlier_op_index=0
+                )
+                compat = G.UnitEvaluation("compat", (1, 2), G.UnitResult(G.engine.MISMATCH, mismatch=undo), tree)
+                entry = mismatch_entry(undo, compat, (security, compat))
+                self.assertEqual(entry, {**UNDO, **({} if op is None else {"op": op})})
+                self.assertEqual(
+                    checker.mismatch_message(entry),
+                    f"{later} undoes op 0 (security): op 0 doesn't read as applied after patching",
+                )
 
     def test_format_problems(self):
         for name, raw, override, want in FORMAT_CASES:

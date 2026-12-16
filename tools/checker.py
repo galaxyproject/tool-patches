@@ -372,7 +372,9 @@ def mismatch_message(mismatch):
     if reason == str(G.MismatchReason.SELECTOR_COUNT_CHANGED):
         return f"op {m['op']} matches a different node count after patching {counts}"
     if reason == str(G.MismatchReason.UNDOES_EARLIER_UNIT):
-        undone = f"op {m['op']} ({m['unit']}) undoes op {m['earlier_op']} ({m['earlier_unit']})"
+        # (Galaxy names the later op always in its unit loop; a mismatch without it is worded without it)
+        later = f"op {m['op']} ({m['unit']})" if "op" in m else f"a later {m['unit']} op"
+        undone = f"{later} undoes op {m['earlier_op']} ({m['earlier_unit']})"
         return f"{undone}: op {m['earlier_op']} doesn't read as applied after patching"
     if reason == str(G.MismatchReason.PARAMETER_MODEL_CHANGED):
         return "parameter model changed after patching"
@@ -599,13 +601,13 @@ def _lint_open_upstream(data):
         return []
     listed = prov["open_upstream"]
     if not isinstance(listed, list) or not listed or not all(_is_int(i) for i in listed):
-        return ["provenance.open_upstream must be a non-empty list of check indexes"]
+        return ["provenance.open_upstream: open_upstream must be a non-empty list of check indexes"]
     errs = []
     if listed != sorted(set(listed)):
         errs.append("provenance.open_upstream: indexes must be distinct and in ascending order")
     checks = data.get("checks")
     if not isinstance(checks, list) or not checks:
-        errs.append("provenance.open_upstream is only for a file with checks")
+        errs.append("provenance.open_upstream: open_upstream is only for a file with checks")
     else:
         errs += [
             f"provenance.open_upstream: no check {i} (the file has {len(checks)})"
@@ -614,8 +616,8 @@ def _lint_open_upstream(data):
         ]
     if not security_upstream(data):
         errs.append(
-            "provenance.open_upstream needs an upstream entry without kind or with kind: security (the merge that"
-            " leaves the hole open)"
+            "provenance.open_upstream: open_upstream needs an upstream entry without kind or with kind: security (the"
+            " merge that leaves the hole open)"
         )
     return errs
 
@@ -628,7 +630,7 @@ def _lint_provenance(prov, data):
     errs = [f"provenance: unknown key {k}" for k in prov if isinstance(k, str) and k not in spec.PROVENANCE_ORDER]
     authored = prov.get("authored_against")
     if not isinstance(authored, list) or not authored:
-        return errs + ["provenance.authored_against must be a non-empty list"]
+        return errs + ["provenance.authored_against: authored_against must be a non-empty list"]
     seen = set()
     for j, a in enumerate(authored):
         where = f"provenance.authored_against[{j}]"
@@ -715,7 +717,9 @@ def _policy_checks(data, patch):
         return []
     errs = []
     if isinstance(data.get("provenance"), dict) and not checked_contents(data):
-        errs.append("checks need an authored_against content without kind or with kind: security to be evaluated on")
+        errs.append(
+            "checks: checks need an authored_against content without kind or with kind: security to be evaluated on"
+        )
     for i, check in enumerate(patch.checks):
         if check.present is not None:
             errs += [
@@ -786,7 +790,7 @@ def reason_below_proposal(data, patch=None):
         return None
     proposed = galaxy_propose_level(patch.policy_ops())
     if patch.reproducibility is not None and G.model.level_index(patch.reproducibility) < G.model.level_index(proposed):
-        return f"reproducibility below the proposed {proposed!r} needs reproducibility_reason"
+        return f"reproducibility_reason: reproducibility below the proposed {proposed!r} needs reproducibility_reason"
     return None
 
 
@@ -799,20 +803,22 @@ def policy_problems(data, patch):
     if not isinstance(data, dict):
         return []
     galaxy_fields = set(G.model.PatchFile.model_fields)
-    errs = [f"{k} isn't used in this collection" for k in data if k in galaxy_fields and k not in spec.TOP_LEVEL_ORDER]
-    errs += [f"{k} is required" for k in spec.REQUIRED_KEYS if k not in data]
+    errs = [
+        f"{k}: {k} isn't used in this collection" for k in data if k in galaxy_fields and k not in spec.TOP_LEVEL_ORDER
+    ]
+    errs += [f"{k}: {k} is required" for k in spec.REQUIRED_KEYS if k not in data]
     if "kind" in data and data["kind"] not in spec.COLLECTION_KINDS:
-        errs.append(f"kind must be one of {spec.COLLECTION_KINDS} in this collection")
+        errs.append(f"kind: kind must be one of {spec.COLLECTION_KINDS} in this collection")
     errs += _policy_upstream(data.get("upstream"))
     if isinstance(data.get("reproducibility_doc"), str) and data["reproducibility_doc"].strip() == "TODO":
-        errs.append(f"reproducibility_doc {PLACEHOLDER}")
+        errs.append(f"reproducibility_doc: reproducibility_doc {PLACEHOLDER}")
     if placeholder(data.get("reproducibility_reason")):
-        errs.append(f"reproducibility_reason {PLACEHOLDER}")
+        errs.append(f"reproducibility_reason: reproducibility_reason {PLACEHOLDER}")
     below = reason_below_proposal(data, patch) if patch is not None else None
     if below:
         errs.append(below)
     if "param_model" in data and data["param_model"] != "unknown":
-        errs.append("param_model may only be 'unknown'")
+        errs.append("param_model: param_model may only be 'unknown'")
     errs += _policy_ops(data)
     errs += _policy_checks(data, patch)
     if "provenance" in data:

@@ -95,8 +95,8 @@ _GALAXY_CHANGE = "galaxy_change is metadata to Galaxy (optional); this collectio
 _PROVENANCE = "provenance is the collection's own metadata (deep lint's inputs), which Galaxy doesn't read"
 _PLACEHOLDER = "authoring rule: a text field says something (Galaxy takes white space and TODO)"
 POLICY = {
-    r"\w+ isn't used in this collection": _KEYS,
-    r"kind must be one of \('…',\) in this collection": _COMPAT_ONLY,
+    r"(\w+): \1 isn't used in this collection": _KEYS,
+    r"kind: kind must be one of \('…',\) in this collection": _COMPAT_ONLY,
     r"ops\[N\]: kind must be compat in this collection": _COMPAT_ONLY,
     r"upstream\[N\]: kind must be compat in this collection": _COMPAT_ONLY,
     r"upstream\[N\]: merge_commit must be the full sha, 40 lowercase hex digits": (
@@ -107,11 +107,13 @@ POLICY = {
     r" from upstream's\), or both": _UPSTREAM + ": a subset says what it leaves out or changes",
     r"upstream\[N\]: (dropped|variant|dropped and variant) only go with subset: true": _UPSTREAM,
     r"upstream\[N\]: (dropped|variant) is blank": _PLACEHOLDER,
-    r"needed_from is required": "a compat file names the Galaxy series it is needed from at the top; " + _COMPAT_ONLY,
-    r"galaxy_change is required": _GALAXY_CHANGE,
-    r"provenance is required": _PROVENANCE,
+    r"needed_from: needed_from is required": (
+        "a compat file names the Galaxy series it is needed from at the top; " + _COMPAT_ONLY
+    ),
+    r"galaxy_change: galaxy_change is required": _GALAXY_CHANGE,
+    r"provenance: provenance is required": _PROVENANCE,
     r"provenance: unknown key \w+": _PROVENANCE,
-    r"provenance\.authored_against must be a non-empty list": _PROVENANCE,
+    r"provenance\.authored_against: authored_against must be a non-empty list": _PROVENANCE,
     r"provenance\.authored_against\[N\]: needs \['…', '…', '…'\] \(a git commit\) or \['…', '…'\] \(a Tool Shed changeset\),"
     r" and optionally kind": _PROVENANCE,
     r"provenance\.authored_against\[N\]: a Tool Shed content isn't used in this collection, whose contents are git commits"
@@ -125,18 +127,20 @@ POLICY = {
         _PROVENANCE
     ),
     r"provenance\.authored_against\[N\]: the file has no python2to3 ops": _PROVENANCE,
-    r"provenance\.open_upstream must be a non-empty list of check indexes": _PROVENANCE,
-    r"provenance\.open_upstream is only for a file with checks": _PROVENANCE,
+    r"provenance\.open_upstream: open_upstream must be a non-empty list of check indexes": _PROVENANCE,
+    r"provenance\.open_upstream: open_upstream is only for a file with checks": _PROVENANCE,
     r"provenance\.open_upstream: indexes must be distinct and in ascending order": _PROVENANCE,
     r"provenance\.open_upstream: no check (N|-\d+) \(the file has \d+\)": _PROVENANCE,
-    r"provenance\.open_upstream needs an upstream entry without kind or with kind: security \(the merge that leaves the"
-    r" hole open\)": _PROVENANCE,
-    r"reproducibility_doc is blank or a placeholder \(TODO\)": _PLACEHOLDER,
-    r"reproducibility_reason is blank or a placeholder \(TODO\)": _PLACEHOLDER,
-    r"reproducibility below the proposed '…' needs reproducibility_reason": (
+    r"provenance\.open_upstream: open_upstream needs an upstream entry without kind or with kind: security \(the merge"
+    r" that leaves the hole open\)": _PROVENANCE,
+    r"reproducibility_doc: reproducibility_doc is blank or a placeholder \(TODO\)": _PLACEHOLDER,
+    r"reproducibility_reason: reproducibility_reason is blank or a placeholder \(TODO\)": _PLACEHOLDER,
+    r"reproducibility_reason: reproducibility below the proposed '…' needs reproducibility_reason": (
         "Galaxy dropped the rule with its lenient loading (#25233 af8296f0c45); lint carries it"
     ),
-    r"param_model may only be '…'": "param_model is this collection's deep-lint switch, which Galaxy doesn't know",
+    r"param_model: param_model may only be '…'": (
+        "param_model is this collection's deep-lint switch, which Galaxy doesn't know"
+    ),
     r"ops\[N\]: compat ops can't touch requirements, requirement or container elements, in a selector or a fragment"
     r" \(this collection takes no changes_requirements\)": (
         _COMPAT_ONLY + ", which leave requirements alone (Galaxy's own line asks for changes_requirements, a key this"
@@ -145,7 +149,7 @@ POLICY = {
     r"ops\[N\]: add_element's position is written out \(first, last, before:<path> or after:<path>\)": (
         "one form: Galaxy reads a missing position as last"
     ),
-    r"checks need an authored_against content without kind or with kind: security to be evaluated on": (
+    r"checks: checks need an authored_against content without kind or with kind: security to be evaluated on": (
         "deep lint needs a content to evaluate the checks on"
     ),
     r"checks\[N\]: a param's first <sanitizer> is the only one Galaxy reads: write sanitizer\[1\] \(first predicate\) in"
@@ -562,7 +566,8 @@ def compare_undo(report, item, result, indexes, units, mine):
     for m in result.mismatches if result is not None else ():
         if m.reason == G.MismatchReason.UNDOES_EARLIER_UNIT:
             earlier = next(ops for kind, *_, ops in units if kind == m.earlier_unit)
-            theirs.append((undo, indexes[m.op_index], str(m.earlier_unit), earlier[m.earlier_op_index]))
+            op = indexes[m.op_index] if m.op_index is not None else None
+            theirs.append((undo, op, str(m.earlier_unit), earlier[m.earlier_op_index]))
     ours = [
         (m["reason"], m.get("op"), m.get("earlier_unit"), m.get("earlier_op"))
         for m in mine.get("mismatches") or ()

@@ -122,7 +122,7 @@ class StaticLintTest(unittest.TestCase):
             [
                 "format_version: Input should be 1",
                 "kind: Input should be 'python2to3', 'security', 'compat' or 'mixed'",
-                "kind must be one of ('compat',) in this collection",
+                "kind: kind must be one of ('compat',) in this collection",
             ],
         )
         self.assertEqual(checker.lint_patch(patch(needed_from=26.1)), ["needed_from: Input should be a valid string"])
@@ -133,14 +133,16 @@ class StaticLintTest(unittest.TestCase):
         # param_model is carried for deep lint, which Galaxy doesn't know
         self.assertClean(patch(param_model="unknown"))
         # fields of Galaxy's format this collection doesn't take
-        self.assertEqual(checker.lint_patch(patch(fixes=["x"])), ["fixes isn't used in this collection"])
+        self.assertEqual(checker.lint_patch(patch(fixes=["x"])), ["fixes: fixes isn't used in this collection"])
 
     def test_policy_on_top_of_galaxys_format(self):
         self.assertEqual(
             checker.lint_patch(patch(reproducibility_doc="TODO")),
-            ["reproducibility_doc is blank or a placeholder (TODO)"],
+            ["reproducibility_doc: reproducibility_doc is blank or a placeholder (TODO)"],
         )
-        self.assertEqual(checker.lint_patch(patch(param_model="same")), ["param_model may only be 'unknown'"])
+        self.assertEqual(
+            checker.lint_patch(patch(param_model="same")), ["param_model: param_model may only be 'unknown'"]
+        )
         # a compat op touching requirements: Galaxy wants changes_requirements: true, which this collection doesn't take
         op = {"replace_text": {"path": ".//requirements/requirement", "old": "1.0", "new": "1.1", "occurrences": 1}}
         self.assertEqual(
@@ -154,7 +156,7 @@ class StaticLintTest(unittest.TestCase):
         self.assertEqual(
             checker.lint_patch(patch(ops=[op], changes_requirements=True)),
             [
-                "changes_requirements isn't used in this collection",
+                "changes_requirements: changes_requirements isn't used in this collection",
                 "ops[0]: compat ops can't touch requirements, requirement or container elements, in a selector or a"
                 " fragment (this collection takes no changes_requirements)",
             ],
@@ -181,10 +183,12 @@ class StaticLintTest(unittest.TestCase):
 
     def test_nulls_free_form_and_unknown(self):
         # fixes is free-form to Galaxy: only a null fixes is refused; an unknown key's null is Galaxy's ignored line
-        self.assertEqual(checker.lint_patch(patch(fixes={"location": None})), ["fixes isn't used in this collection"])
+        self.assertEqual(
+            checker.lint_patch(patch(fixes={"location": None})), ["fixes: fixes isn't used in this collection"]
+        )
         self.assertEqual(
             checker.lint_patch(patch() | {"fixes": None}),
-            [f"fixes: {galaxy_patches.NULL_MESSAGE}", "fixes isn't used in this collection"],
+            [f"fixes: {galaxy_patches.NULL_MESSAGE}", "fixes: fixes isn't used in this collection"],
         )
         self.assertEqual(checker.lint_patch(patch() | {"origin": None}), ["ignored by Galaxy: origin"])
         self.assertEqual(
@@ -271,7 +275,7 @@ class StaticLintTest(unittest.TestCase):
         self.assertClean(patch(reproducibility_reason="Jobs write the same bytes."))
         for bad in ("", "  ", "TODO"):
             self.assertIn(
-                "reproducibility_reason is blank or a placeholder (TODO)",
+                "reproducibility_reason: reproducibility_reason is blank or a placeholder (TODO)",
                 checker.lint_patch(patch(reproducibility_reason=bad)),
             )
         for bad in (5, ["a reason"]):
@@ -281,7 +285,7 @@ class StaticLintTest(unittest.TestCase):
             )
 
     def test_galaxy_change_required(self):
-        self.assertProblem(patch(galaxy_change=None), "galaxy_change is required")
+        self.assertProblem(patch(galaxy_change=None), "galaxy_change: galaxy_change is required")
 
     def test_galaxy_change_refs_are_optional(self):
         # pr and commit are optional to Galaxy; this collection takes either, both or neither
@@ -296,7 +300,7 @@ class StaticLintTest(unittest.TestCase):
     # ---- provenance ----
 
     def test_provenance_required(self):
-        self.assertProblem(patch(provenance=None), "provenance is required")
+        self.assertProblem(patch(provenance=None), "provenance: provenance is required")
 
     def test_authored_against_non_empty_list(self):
         self.assertProblem(patch(provenance={}), "authored_against must be a non-empty list")
@@ -410,7 +414,7 @@ class StaticLintTest(unittest.TestCase):
 # Galaxy's rule, which its lenient loading dropped (checker.reason_below_proposal): a level below the static proposal
 # needs a reproducibility_reason. This collection lints compat files only, which are identical, below every proposal;
 # the other kinds are tested on the rule itself.
-BELOW = "reproducibility below the proposed 'unusual_inputs' needs reproducibility_reason"
+BELOW = "reproducibility_reason: reproducibility below the proposed 'unusual_inputs' needs reproducibility_reason"
 COMMAND_OP = {"replace_text": {"path": "command", "old": "ln -s", "new": "cp", "occurrences": 1}}
 VALIDATOR_OP = {
     "add_element": {
@@ -758,7 +762,9 @@ class ChecksLintTest(unittest.TestCase):
         # a mixed file whose contents are all for its compat unit: its checks would be evaluated on nothing
         data = mixed([authored(kind="compat")])
         data["checks"] = [check()]
-        message = "checks need an authored_against content without kind or with kind: security to be evaluated on"
+        message = (
+            "checks: checks need an authored_against content without kind or with kind: security to be evaluated on"
+        )
         self.assertEqual(self.check_problems(data), [message])
         data["provenance"]["authored_against"].append(authored(commit=SHA[::-1], kind="security"))
         self.assertChecksClean(data)
@@ -788,7 +794,7 @@ class ChecksLintTest(unittest.TestCase):
         for listed in ([], 0, "0", [True], ["0"], None):
             self.assertEqual(
                 self.open_problems(self.with_open(listed)),
-                ["provenance.open_upstream must be a non-empty list of check indexes"],
+                ["provenance.open_upstream: open_upstream must be a non-empty list of check indexes"],
                 listed,
             )
 
@@ -809,10 +815,12 @@ class ChecksLintTest(unittest.TestCase):
 
     def test_open_upstream_only_with_checks(self):
         data = patch(upstream=[upstream()], provenance={"authored_against": [authored()], "open_upstream": [0]})
-        self.assertEqual(self.open_problems(data), ["provenance.open_upstream is only for a file with checks"])
+        self.assertEqual(
+            self.open_problems(data), ["provenance.open_upstream: open_upstream is only for a file with checks"]
+        )
 
     def test_open_upstream_needs_a_security_upstream_entry(self):
-        message = "provenance.open_upstream needs an upstream entry without kind or with kind: security"
+        message = "provenance.open_upstream: open_upstream needs an upstream entry without kind or with kind: security"
         for ups in ((), (upstream(kind="compat"),)):
             errs = self.open_problems(self.with_open([0], ups=ups))
             self.assertEqual(len(errs), 1, errs)
