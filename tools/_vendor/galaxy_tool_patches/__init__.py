@@ -6,6 +6,7 @@ from .checks import (
     CheckHit,
     evaluate_check,
     failed_checks,
+    UnmatchedElement,
 )
 from .collection import (
     collection_digest,
@@ -55,6 +56,8 @@ from .model import (
     AdvisoryInfo,
     CodeEntry,
     CollectionRef,
+    NULL_MESSAGE,
+    NULL_VALUE,
     patches_as_dicts,
     PatchFile,
     PatchPolicy,
@@ -65,6 +68,7 @@ from .model import (
     selector_problems,
     ToolPatchCollectionsSummary,
     ToolPatchInfo,
+    UpstreamInfo,
     validate_patch_data,
 )
 
@@ -94,6 +98,8 @@ __all__ = (
     "load_tool_patch_database",
     "MismatchReason",
     "NotAKeyReason",
+    "NULL_MESSAGE",
+    "NULL_VALUE",
     "OpApplication",
     "OpsApplication",
     "OpsEvaluation",
@@ -122,6 +128,8 @@ __all__ = (
     "UnitEvaluation",
     "UnitMismatch",
     "UnitResult",
+    "UnmatchedElement",
+    "UpstreamInfo",
     "validate_patch_bytes",
     "validate_patch_data",
 )

@@ -50,7 +50,6 @@ from .collection import (
 from .engine import (
     ALREADY_APPLIED,
     APPLIED,
-    earlier_unit,
     EarlierUnit,
     evaluate_unit,
     MISMATCH,
@@ -97,6 +96,7 @@ from .model import (
     SECURITY,
     ToolPatchCollectionsSummary,
     ToolPatchInfo,
+    UpstreamInfo,
     Vulnerable,
 )
 
@@ -337,7 +337,9 @@ def _state(
 
 
 def _unit_fields(patch: PatchFile, kind: ChangeKind) -> Dict[str, Any]:
-    upstream = [u for u in patch.upstream if patch.upstream_kind(u) == kind]
+    upstream = [
+        UpstreamInfo(**u.model_dump(exclude_unset=True)) for u in patch.upstream if patch.upstream_kind(u) == kind
+    ]
     if not patch.ops_of_kind(kind):
         return {"upstream": upstream}
     if not patch.policy_governs(kind):
@@ -489,11 +491,11 @@ def _unit_loop(
         held_back = demotion(unit) if result.state == APPLIED else None
         steps.append(_UnitStep(unit, UnitEvaluation(unit.kind, unit.indexes, result, patched), held_back))
         if result.state == ALREADY_APPLIED:
-            earlier.append(earlier_unit(unit.kind, patched, bodies))
+            earlier.append(EarlierUnit(unit.kind, tuple(bodies)))
         elif result.state == APPLIED and held_back is None:
             assert result.tree is not None
             patched = result.tree
-            earlier.append(earlier_unit(unit.kind, patched, bodies))
+            earlier.append(EarlierUnit(unit.kind, tuple(bodies)))
     return steps, patched
 
 
