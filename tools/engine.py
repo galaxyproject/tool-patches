@@ -1,12 +1,9 @@
 """What lint keeps of its own patch engine. Galaxy's package (tools/galaxy_patches.py) classifies, applies and
 evaluates ops and evaluates checks (tools/checker.py: evaluate_file, check_outcome).
 
-Left here: deep lint's requirement rule, which reads the tree (touches_requirements), which op of a unit undid an
-earlier unit's op (undoing_op: Galaxy names the earlier op only), and how deep-lint messages show an element (start_tag,
-show_hit, show_element). Galaxy's validation reads the raw ops and checks (tools/checker.py: lint_patch).
+Left here: deep lint's requirement rule, which reads the tree (touches_requirements), and how deep-lint messages show an
+element (start_tag, show_hit). Galaxy's validation reads the raw ops and checks (tools/checker.py: lint_patch).
 """
-
-from lxml import etree
 
 import galaxy_patches as G
 
@@ -20,31 +17,6 @@ def touches_requirements(root, body):
     return any(G.xmlutil.fragment_touches_requirements(f) for f in body.fragments)
 
 
-def undoing_op(evaluated, bodies, earlier_body):
-    """The op of a unit (evaluated: Galaxy's UnitEvaluation; bodies: the op bodies its ops index) that undid an earlier
-    unit's op (earlier_body), as an index into the ops given: the unit's ops applied in order on its input tree
-    (Galaxy's classify_and_apply), the start of the final run of ops after which the earlier op doesn't hold (no longer
-    reads as applied, or its selector matches another number of elements than on the input tree), the run that lasts
-    to the end of the unit, where Galaxy found it undone. A break that a later op repairs isn't the one reported.
-    Galaxy's undoes_earlier_unit mismatch names the earlier op only (t28 is asked to report the undoing op too, which
-    would replace this)."""
-    tree = evaluated.input_tree
-    unit_bodies = [bodies[i] for i in evaluated.ops]
-    count = len(G.xmlutil.find(tree.getroot(), earlier_body.selector))
-
-    def holds(root):
-        return (
-            G.engine.classify(root, earlier_body) == G.engine.POST
-            and len(G.xmlutil.find(root, earlier_body.selector)) == count
-        )
-
-    # the longest prefix of the unit's ops after which the earlier op still holds (none: the input tree, where it does)
-    for n in range(len(unit_bodies) - 1, 0, -1):
-        if holds(G.classify_and_apply(tree, unit_bodies[:n]).tree.getroot()):
-            return evaluated.ops[n]
-    return evaluated.ops[0]
-
-
 def start_tag(tag, attributes):
     """An element's start tag from its tag and (name, value) attributes in document order, as <tag a="v">: how a check
     shows an element."""
@@ -53,15 +25,7 @@ def start_tag(tag, attributes):
 
 
 def show_hit(hit):
-    """How a check names an element it found (Galaxy's CheckHit): its path in the tree (lxml's getpath) and its start
-    tag, as `/tool/inputs/param[2] <param name="x" sanitize="False">`."""
+    """How a check names an element of Galaxy's evaluate_check (a CheckHit, or an UnmatchedElement: a within element it
+    finds nothing under): its path in the tree (lxml's getpath) and its start tag, as
+    `/tool/inputs/param[2] <param name="x" sanitize="False">`."""
     return f"{hit.path} {start_tag(hit.tag, hit.attributes)}"
-
-
-def show_element(root, path):
-    """show_hit for an element known by its path in root's tree only (a within element Galaxy's evaluate_check found
-    nothing under); the path alone when it doesn't name one element."""
-    found = root.getroottree().xpath(path)
-    if len(found) != 1 or not isinstance(found[0], etree._Element):
-        return path
-    return f"{path} {start_tag(found[0].tag, found[0].attrib.items())}"

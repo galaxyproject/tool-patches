@@ -1,5 +1,5 @@
 """Cases both patch collections' tooling must read the same way: this file is byte-identical in the public and the
-private collection. Each repository's checker has its own copy of the helpers these pin (mismatch_entry, undoing_op,
+private collection. Each repository's checker has its own copy of the helpers these pin (mismatch_entry,
 mismatch_message, combined_param_model, why_not_a_key); a change to one copy fails here until both read alike.
 
 Each case is a mixed file on a small tool, evaluated with checker.evaluate_file as a content without kind: the whole
@@ -28,6 +28,7 @@ TOOL = """<tool id="v" name="v" version="1.0">
 </tool>"""
 PARAM = '<param name="x" type="text"/>'
 GUARDED = '<param name="x" type="text"><validator type="regex">[a-z]+</validator></param>'
+OUTPUT = '<data name="out" format="txt" from_work_dir="out.txt"/>'
 
 
 def text(old, new):
@@ -112,28 +113,20 @@ CASES = (
         },
     ),
     (
-        "a compat op changes the security op's selector count",
+        # the security op still reads as applied: what its selector matches may change
+        "a compat op adds an element the security op's selector also matches",
         mixed(
-            security(element(GUARDED)),
-            compat({"add_element": {"parent": "inputs", "new": '<param name="y" type="text"/>', "occurrences": 1}}),
+            security(element(OUTPUT.replace("/>", ' label="out"/>'), old=OUTPUT, path="outputs/data")),
+            compat({"add_element": {"parent": "outputs", "new": '<data name="o" format="txt"/>', "occurrences": 1}}),
         ),
         {
-            "state": "mismatch",
-            "mismatch": {**UNDO, "op": 1, "matched_before": 1, "matched_after": 2},
-            "message": "op 1 (compat) undoes op 0 (security): op 0 matches a different node count after patching"
-            " (1 before, 2 after)",
-            "param_model": "changed",
+            "state": "applied",
+            "mismatch": None,
+            "message": None,
+            "param_model": "same",
             "kinds": {
                 "security": {"state": "applied", "ops": [0], "mismatch": None, "mismatches": []},
-                "compat": {
-                    "state": "mismatch",
-                    "ops": [1],
-                    "mismatch": {**UNDO, "op": 1, "matched_before": 1, "matched_after": 2},
-                    "mismatches": [
-                        {**UNDO, "op": 1, "matched_before": 1, "matched_after": 2},
-                        {"reason": "parameter_model_changed"},
-                    ],
-                },
+                "compat": {"state": "applied", "ops": [1], "mismatch": None, "mismatches": []},
             },
         },
     ),
@@ -223,9 +216,9 @@ FORMAT_CASES: tuple = (
         + b"checks:\n- absent: {path: ., pattern: x, reason: r}\n- present: {within: inputs, path: '', reason: r}\n",
         False,
         [
-            "ops[0].replace_text: invalid selector 'command['",
-            "checks[0].absent: a pattern needs a path below the tool root, not '.'",
-            "checks[1].present: path must be non-empty (an ops selector such as command)",
+            "ops[0].replace_text.path: invalid selector 'command['",
+            "checks[0].absent.path: a pattern needs a path below the tool root, not '.'",
+            "checks[1].present.path: path must be non-empty (an ops selector such as command)",
         ],
     ),
     (
@@ -235,10 +228,10 @@ FORMAT_CASES: tuple = (
         b"- add_element: {parent: inputs, new: '<tool/>', position: 'after:.', occurrences: 1}\n",
         False,
         [
-            "ops[0].replace_element: selector './.' targets the tool root",
+            "ops[0].replace_element.path: selector './.' targets the tool root",
             "ops[0].replace_element: old and new are equal",
-            "ops[1].add_element: new may not be a <tool> element",
-            "ops[1].add_element: position must be first, last, before:<path> or after:<path>, not 'after:.'",
+            "ops[1].add_element.new: new may not be a <tool> element",
+            "ops[1].add_element.position: position must be first, last, before:<path> or after:<path>, not 'after:.'",
         ],
     ),
     (
@@ -246,9 +239,28 @@ FORMAT_CASES: tuple = (
         b"format_version: 1\nkind: compat\nreproducibility: rejects_inputs\nreproducibility_doc: ' '\n" + _OP,
         False,
         [
-            "op 0: compat ops need needed_from (on the op or the file)",
-            "reproducibility_doc is required with ops",
-            "compat ops must be reproducibility: identical",
+            "ops[0]: op 0: compat ops need needed_from (on the op or the file)",
+            "reproducibility_doc: reproducibility_doc is required with ops",
+            "reproducibility: compat ops must be reproducibility: identical",
+        ],
+    ),
+    (
+        "values of another YAML type",
+        b"format_version: 1.0\nkind: security\nadvisory: {fixed_in: '2.0', vulnerable: 1, action: upgrade, code: c,"
+        b" reason: r}\n",
+        False,
+        ["format_version: Input should be 1", "advisory.vulnerable: Input should be True or 'unknown'"],
+    ),
+    (
+        "a null in an optional field",
+        _SECURITY
+        + b"upstream: ~\nops:\n- replace_text: {path: command, old: a, new: b, occurrences: 1}\n  kind: ~\n"
+        + b"checks:\n- present: {path: command, within: ~, pattern: x, reason: r}\n",
+        False,
+        [
+            "upstream: Input is null; leave the key out",
+            "ops[0].kind: Input is null; leave the key out",
+            "checks[0].present.within: Input is null; leave the key out",
         ],
     ),
     (
@@ -308,7 +320,7 @@ _ADD = {"add_element": {"parent": "outputs", "new": "<data name='o' format='txt'
 
 
 def _compat(**fields):
-    """The compat file with fields set; a field set to None is written as null."""
+    """The compat file with fields set."""
     return {**copy.deepcopy(_COMPAT_FILE), **fields}
 
 
@@ -341,7 +353,6 @@ def _upstream(**extra):
 
 # (name, file, a line lint reports for it): one case per rule both collections add, worded alike
 POLICY_CASES: tuple = (
-    ("one ref per galaxy_change entry", _compat(galaxy_change=[{"repo": "a/b", "pr": 1, "commit": "abcdef1"}]), "galaxy_change[0]: needs exactly one of pr and commit"),
     ("subset only as true", _compat(upstream=_upstream(subset=False)), "upstream[0]: subset is written only as subset: true"),
     ("subset needs a note", _compat(upstream=_upstream(subset=True)), "upstream[0]: subset: true needs dropped (what the patch leaves out, and why) or variant (how the fix differs from upstream's), or both"),
     ("a note only with subset", _compat(upstream=_upstream(dropped="the tests")), "upstream[0]: dropped only go with subset: true"),
@@ -349,8 +360,6 @@ POLICY_CASES: tuple = (
     ("reproducibility_doc TODO", _compat(reproducibility_doc="TODO"), "reproducibility_doc is blank or a placeholder (TODO)"),
     ("reproducibility_reason TODO", _compat(reproducibility_reason="TODO"), "reproducibility_reason is blank or a placeholder (TODO)"),
     ("below the proposed level", _without("reproducibility_reason"), "reproducibility below the proposed 'unusual_inputs' needs reproducibility_reason"),
-    ("a null op field", _compat(ops=[{"needed_from": None, **_COMMAND_OP}]), "ops[0].needed_from is null; leave the key out"),
-    ("a null provenance", _compat(provenance=None), "provenance is null; leave the key out"),
     ("position written out", _compat(ops=[_ADD]), "ops[0]: add_element's position is written out (first, last, before:<path> or after:<path>)"),
     ("param_model only unknown", _compat(param_model="same"), "param_model may only be 'unknown'"),
     ("the first sanitizer", _security({"present": {"path": "inputs/param/sanitizer", "reason": "No sanitizer."}}), "checks[0]: a param's first <sanitizer> is the only one Galaxy reads: write sanitizer[1] (first predicate) in path"),

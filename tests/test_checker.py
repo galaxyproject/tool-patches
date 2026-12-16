@@ -146,7 +146,7 @@ class StaticLintTest(unittest.TestCase):
         self.assertEqual(
             checker.lint_patch(patch(ops=[op])),
             [
-                "changes_requirements must be True for these ops",
+                "changes_requirements: changes_requirements must be True for these ops",
                 "ops[0]: compat ops can't touch requirements, requirement or container elements, in a selector or a"
                 " fragment (this collection takes no changes_requirements)",
             ],
@@ -160,17 +160,19 @@ class StaticLintTest(unittest.TestCase):
             ],
         )
 
-    def test_a_null_is_left_out(self):
-        # Galaxy reads null in a field it takes as optional as the field left out; this collection leaves the key out
+    def test_a_null_is_galaxys_refusal(self):
+        # Galaxy refuses an explicit null in an optional field, at the field, with its own message
         op = {"needed_from": None, **BASE["ops"][0]}
-        self.assertEqual(checker.lint_patch(patch(ops=[op])), ["ops[0].needed_from is null; leave the key out"])
+        self.assertEqual(checker.lint_patch(patch(ops=[op])), [f"ops[0].needed_from: {galaxy_patches.NULL_MESSAGE}"])
         data = security(present("validator", pattern=None))
         data["checks"][0]["present"]["within"] = None
-        self.assertIn("checks[0].present.within is null; leave the key out", checker.lint_patch(data))
+        self.assertIn(f"checks[0].present.within: {galaxy_patches.NULL_MESSAGE}", checker.lint_patch(data))
 
     def test_a_null_provenance_is_refused(self):
-        # Galaxy reads provenance: null as provenance left out; deep lint would have no content to evaluate
-        self.assertEqual(checker.lint_patch(patch() | {"provenance": None}), ["provenance is null; leave the key out"])
+        # Galaxy refuses provenance: null; deep lint, which runs on a file lint takes, has nothing to do
+        self.assertEqual(
+            checker.lint_patch(patch() | {"provenance": None}), [f"provenance: {galaxy_patches.NULL_MESSAGE}"]
+        )
         contents = checker.Contents({}, "/nonexistent")
         try:
             self.assertEqual(checker.deep_lint(patch() | {"provenance": None}, contents), [])
@@ -178,11 +180,11 @@ class StaticLintTest(unittest.TestCase):
             contents.tmp.cleanup()
 
     def test_nulls_free_form_and_unknown(self):
-        # fixes is free-form to Galaxy: only a null fixes is a null field; an unknown key's null is Galaxy's ignored line
+        # fixes is free-form to Galaxy: only a null fixes is refused; an unknown key's null is Galaxy's ignored line
         self.assertEqual(checker.lint_patch(patch(fixes={"location": None})), ["fixes isn't used in this collection"])
         self.assertEqual(
             checker.lint_patch(patch() | {"fixes": None}),
-            ["fixes is null; leave the key out", "fixes isn't used in this collection"],
+            [f"fixes: {galaxy_patches.NULL_MESSAGE}", "fixes isn't used in this collection"],
         )
         self.assertEqual(checker.lint_patch(patch() | {"origin": None}), ["ignored by Galaxy: origin"])
         self.assertEqual(
@@ -281,16 +283,14 @@ class StaticLintTest(unittest.TestCase):
     def test_galaxy_change_required(self):
         self.assertProblem(patch(galaxy_change=None), "galaxy_change is required")
 
-    def test_galaxy_change_has_one_ref(self):
-        self.assertClean(patch(galaxy_change=[{"repo": "galaxyproject/galaxy", "commit": "64360a61721"}]))
+    def test_galaxy_change_refs_are_optional(self):
+        # pr and commit are optional to Galaxy; this collection takes either, both or neither
         for entry in (
+            {"repo": "galaxyproject/galaxy", "commit": "64360a61721"},
             {"repo": "galaxyproject/galaxy"},
             {"repo": "galaxyproject/galaxy", "pr": 25005, "commit": "64360a61721"},
         ):
-            self.assertEqual(
-                checker.lint_patch(patch(galaxy_change=[entry])),
-                ["galaxy_change[0]: needs exactly one of pr and commit"],
-            )
+            self.assertClean(patch(galaxy_change=[entry]))
         self.assertProblem(patch(galaxy_change=[{"repo": "galaxy", "pr": 1}]), "ignored by Galaxy: galaxy_change[0]")
 
     # ---- provenance ----
@@ -342,24 +342,26 @@ class StaticLintTest(unittest.TestCase):
         op = BASE["ops"][0]["replace_text"]
         for path in ("@name", "command["):
             data = patch(ops=[{"replace_text": {**op, "path": path}}])
-            self.assertEqual(checker.lint_patch(data), [f"ops[0].replace_text: invalid selector {path!r}"])
+            self.assertEqual(checker.lint_patch(data), [f"ops[0].replace_text.path: invalid selector {path!r}"])
         for path in ("{", "{}", "{a"):
             data = patch(ops=[{"replace_text": {**op, "path": path}}])
             self.assertProblem(
-                data, f"ops[0].replace_text: namespaced name outside a quoted value in selector {path!r}"
+                data, f"ops[0].replace_text.path: namespaced name outside a quoted value in selector {path!r}"
             )
 
     def test_op_selector_tag_names(self):
         op = BASE["ops"][0]["replace_text"]
         data = patch(ops=[{"replace_text": {**op, "path": "inputs/param x"}}])
-        self.assertProblem(data, "ops[0].replace_text: whitespace outside a quoted value in selector 'inputs/param x'")
+        self.assertProblem(
+            data, "ops[0].replace_text.path: whitespace outside a quoted value in selector 'inputs/param x'"
+        )
         add = {"add_element": {"parent": " inputs", "new": "<x/>", "position": "last", "occurrences": 1}}
         self.assertProblem(
-            patch(ops=[add]), "ops[0].add_element: whitespace outside a quoted value in selector ' inputs'"
+            patch(ops=[add]), "ops[0].add_element.parent: whitespace outside a quoted value in selector ' inputs'"
         )
         for path, name in (("inputs/9x", "9x"), ("inputs/1a", "1a"), ("inputs/param[1a]", "1a")):
             data = patch(ops=[{"replace_text": {**op, "path": path}}])
-            self.assertProblem(data, f"ops[0].replace_text: invalid tag name {name!r} in selector {path!r}")
+            self.assertProblem(data, f"ops[0].replace_text.path: invalid tag name {name!r} in selector {path!r}")
 
     def test_position_child_selector(self):
         # the child path of before:/after: is a selector like any other (Galaxy's rules, at the op's location)
@@ -368,11 +370,11 @@ class StaticLintTest(unittest.TestCase):
             return patch(ops=[{"add_element": body}])
 
         for position, problem in (
-            ("before:param[", "ops[0].add_element: invalid selector 'param['"),
-            ("after:param/1a", "ops[0].add_element: invalid tag name '1a' in selector 'param/1a'"),
-            ("after:param[@type!='data']", "ops[0].add_element: '!=' is not supported by lxml's ElementPath"),
-            ("before:param[@1x]", "ops[0].add_element: invalid attribute name '1x' in selector 'param[@1x]'"),
-            ("before:param x", "ops[0].add_element: whitespace outside a quoted value in selector 'param x'"),
+            ("before:param[", "ops[0].add_element.position: invalid selector 'param['"),
+            ("after:param/1a", "ops[0].add_element.position: invalid tag name '1a' in selector 'param/1a'"),
+            ("after:param[@type!='data']", "ops[0].add_element.position: '!=' is not supported by lxml's ElementPath"),
+            ("before:param[@1x]", "ops[0].add_element.position: invalid attribute name '1x' in selector 'param[@1x]'"),
+            ("before:param x", "ops[0].add_element.position: whitespace outside a quoted value in selector 'param x'"),
         ):
             self.assertProblem(add(position), problem)
         for position in ("first", "last", "before:param[@name='x']", "after:param[1]", "after:param[@name='a b']"):
@@ -381,7 +383,7 @@ class StaticLintTest(unittest.TestCase):
         for position in ("before:.", "after:.[@a]", "before:[1]"):
             self.assertProblem(
                 add(position),
-                f"ops[0].add_element: position must be first, last, before:<path> or after:<path>, not {position!r}",
+                f"ops[0].add_element.position: position must be first, last, before:<path> or after:<path>, not {position!r}",
             )
         self.assertFalse(any("position" in e for e in checker.lint_patch(add("after:./param"))))
 
@@ -562,7 +564,7 @@ class ChecksLintTest(unittest.TestCase):
         for bad, message in (
             ({k: v for k, v in body.items() if k != "reason"}, "checks[0].absent.reason: Field required"),
             ({**body, "flags": "i"}, "checks[0].absent.flags: Extra inputs are not permitted"),
-            (None, "checks[0]: a check needs exactly one of absent, present"),
+            (None, f"checks[0].absent: {galaxy_patches.NULL_MESSAGE}"),
         ):
             self.assertEqual(self.check_problems(security({"absent": bad})), [message])
 
@@ -601,7 +603,7 @@ class ChecksLintTest(unittest.TestCase):
         self.assertChecksClean(security(guard(".")))
         within = {"within": ".", **guard("command")["absent"]}
         self.assertCheckProblem(security({"absent": within}), "checks[0].absent.within: Extra inputs are not permitted")
-        self.assertCheckProblem(security(guard("sanitizer[")), "checks[0].absent: invalid selector 'sanitizer['")
+        self.assertCheckProblem(security(guard("sanitizer[")), "checks[0].absent.path: invalid selector 'sanitizer['")
         self.assertCheckProblem(
             security(guard("command", reason="TODO")), "checks[0]: reason is blank or a placeholder"
         )
@@ -666,19 +668,19 @@ class ChecksLintTest(unittest.TestCase):
         )
         self.assertCheckProblem(
             security(present("validator", within=" ")),
-            "checks[0].present: whitespace outside a quoted value in selector ' '",
+            "checks[0].present.within: whitespace outside a quoted value in selector ' '",
         )
         for within in ("param[", "@name"):
             self.assertCheckProblem(
-                security(present("validator", within=within)), f"checks[0].present: invalid selector {within!r}"
+                security(present("validator", within=within)), f"checks[0].present.within: invalid selector {within!r}"
             )
         self.assertCheckProblem(
             security(present("validator", within="{")),
-            "checks[0].present: namespaced name outside a quoted value in selector '{'",
+            "checks[0].present.within: namespaced name outside a quoted value in selector '{'",
         )
         self.assertCheckProblem(
             security(present("validator", within="./@id")),
-            "checks[0].present: selector './@id' targets a root identity attribute",
+            "checks[0].present.within: selector './@id' targets a root identity attribute",
         )
 
     def test_pattern_compiles(self):
@@ -687,14 +689,14 @@ class ChecksLintTest(unittest.TestCase):
 
     def test_path_is_an_ops_selector(self):
         for path in ("command[", "//command", "/command", "@name"):
-            self.assertCheckProblem(security(check(path=path)), f"checks[0].absent: invalid selector {path!r}")
+            self.assertCheckProblem(security(check(path=path)), f"checks[0].absent.path: invalid selector {path!r}")
         self.assertCheckProblem(
-            security(check(path="./@id")), "checks[0].absent: selector './@id' targets a root identity attribute"
+            security(check(path="./@id")), "checks[0].absent.path: selector './@id' targets a root identity attribute"
         )
         for path in ("{", "{}", "{a", "{urn:x}command"):  # tool XML has no namespaced names
             self.assertCheckProblem(
                 security(check(path=path)),
-                f"checks[0].absent: namespaced name outside a quoted value in selector {path!r}",
+                f"checks[0].absent.path: namespaced name outside a quoted value in selector {path!r}",
             )
         for path in ("./command", "configfiles/configfile", "outputs/data[@name='out']/filter"):
             self.assertChecksClean(security(check(path=path)))
@@ -702,23 +704,23 @@ class ChecksLintTest(unittest.TestCase):
         # white space before its first child
         self.assertEqual(
             self.check_problems(security(check(path=""))),
-            ["checks[0].absent: path must be non-empty (an ops selector such as command)"],
+            ["checks[0].absent.path: path must be non-empty (an ops selector such as command)"],
         )
         for path in (".", "./.", "inputs/.."):
             self.assertEqual(
                 self.check_problems(security(check(path=path))),
-                [f"checks[0].absent: a pattern needs a path below the tool root, not {path!r}"],
+                [f"checks[0].absent.path: a pattern needs a path below the tool root, not {path!r}"],
             )
         self.assertEqual(
             self.check_problems(security(present("..", "x", within="inputs"))),
-            ["checks[0].present: a pattern needs a path below the tool root, not '..' within 'inputs'"],
+            ["checks[0].present.path: a pattern needs a path below the tool root, not '..' within 'inputs'"],
         )
 
     def test_selector_tag_names(self):
         for path, name in (("inputs/9x", "9x"), ("inputs/param/1a", "1a"), ("inputs/param[1a]", "1a")):
             message = f"invalid tag name {name!r} in selector {path!r}"
-            self.assertCheckProblem(security(check(path=path)), f"checks[0].absent: {message}")
-            self.assertCheckProblem(security(present("validator", within=path)), f"checks[0].present: {message}")
+            self.assertCheckProblem(security(check(path=path)), f"checks[0].absent.path: {message}")
+            self.assertCheckProblem(security(present("validator", within=path)), f"checks[0].present.within: {message}")
         for path in (
             ".//sanitizer[valid][@sanitize]",
             "inputs/param[1]",
@@ -732,8 +734,8 @@ class ChecksLintTest(unittest.TestCase):
     def test_not_equal_refused(self):
         path = "inputs//param[@type!='data']/sanitizer[1]"
         message = f"'!=' is not supported by lxml's ElementPath (it matches nothing): {path}"
-        self.assertEqual(self.check_problems(security(present(path))), [f"checks[0].present: {message}"])
-        self.assertEqual(self.check_problems(security(guard(path))), [f"checks[0].absent: {message}"])
+        self.assertEqual(self.check_problems(security(present(path))), [f"checks[0].present.path: {message}"])
+        self.assertEqual(self.check_problems(security(guard(path))), [f"checks[0].absent.path: {message}"])
         # lxml's ElementPath matches nothing with it, even where an XPath reading would match
         tool = galaxy_patches.xmlutil.parse_fragment(
             '<tool><inputs><param name="x" type="text"><sanitizer/></param></inputs></tool>'
@@ -743,14 +745,14 @@ class ChecksLintTest(unittest.TestCase):
     def test_whitespace_outside_quotes(self):
         for path in ("inputs/param x", "inputs/param[@name = 'x']"):
             message = f"whitespace outside a quoted value in selector {path!r}"
-            self.assertIn(f"checks[0].absent: {message}", self.check_problems(security(guard(path))))
+            self.assertIn(f"checks[0].absent.path: {message}", self.check_problems(security(guard(path))))
         for path in ("inputs/param[@name='a b']", 'inputs/param[@name="a b"]', 'inputs/param[@name="it\'s x"]'):
             self.assertChecksClean(security(guard(path)))
 
     def test_attribute_names(self):
         for path, name in (("inputs/param[@1x]", "1x"), ("inputs/param[@1x='v']/validator", "1x")):
             message = f"invalid attribute name {name!r} in selector {path!r}"
-            self.assertEqual(self.check_problems(security(guard(path))), [f"checks[0].absent: {message}"])
+            self.assertEqual(self.check_problems(security(guard(path))), [f"checks[0].absent.path: {message}"])
 
     def test_needs_a_content_to_be_evaluated_on(self):
         # a mixed file whose contents are all for its compat unit: its checks would be evaluated on nothing
@@ -1114,8 +1116,10 @@ class CollectionLintTest(unittest.TestCase):
             return checker.collection_problems(root)
 
     def test_a_wrong_format_version_is_reported_once(self):
-        problems = self.collection_problems('name: c\nversion: "2026.12.07"\nformat_version: 2\ndigest: x\n')
-        self.assertEqual(problems, ["format_version must be 1"])
+        # Galaxy reads values with their YAML type: true and 1.0 aren't 1
+        for value in ("2", "true", "1.0"):
+            problems = self.collection_problems(f'name: c\nversion: "2026.12.07"\nformat_version: {value}\ndigest: x\n')
+            self.assertEqual(problems, ["format_version must be 1"], value)
 
     def test_a_collection_galaxy_cant_read(self):
         [problem] = self.collection_problems('name: [c]\nversion: "2026.12.07"\nformat_version: 1\ndigest: x\n')
@@ -1509,27 +1513,21 @@ class EvaluateFileTest(unittest.TestCase):
         r, problem = self.evaluate(patch(kind="mixed", ops=ops), kind="security")
         self.assertEqual((r["state"], problem), ("applied", None))
 
-    def test_a_later_unit_that_changes_an_earlier_ops_selector_count_is_a_mismatch(self):
-        # the security op still reads as applied, but its selector matches two parameters once the compat op added one
-        add = {"add_element": {"parent": "inputs", "new": '<param name="other" type="text"/>', "occurrences": 1}}
-        ops = [dict(kind="security", **V_OP), dict(kind="compat", **add)]
-        r, problem = self.evaluate(patch(kind="mixed", ops=ops))
-        self.assertEqual(
-            r["mismatch"],
-            {
-                "reason": "undoes_earlier_unit",
-                "op": 1,
-                "unit": "compat",
-                "earlier_unit": "security",
-                "earlier_op": 0,
-                "matched_before": 1,
-                "matched_after": 2,
-            },
+    def test_a_later_unit_may_change_what_an_earlier_ops_selector_matches(self):
+        # the security op still reads as applied once the compat op added an output its selector also matches: Galaxy
+        # takes both units
+        output = '<data name="out" format="txt" from_work_dir="out.txt"/>'
+        labelled = {"replace_element": {"path": "outputs/data", "old": output, "occurrences": 1}}
+        labelled["replace_element"]["new"] = output.replace("/>", ' label="out"/>')
+        add = {"add_element": {"parent": "outputs", "new": '<data name="o" format="txt"/>', "occurrences": 1}}
+        tool = '<tool id="v" name="v" version="1.0"><command>echo</command><outputs>' + output + "</outputs></tool>"
+        r = checker.evaluate_file(
+            patch(kind="mixed", ops=[dict(kind="security", **labelled), dict(kind="compat", **add)]),
+            galaxy_patches.xmlutil.parse_fragment(tool),
         )
         self.assertEqual(
-            problem,
-            "here: op 1 (compat) undoes op 0 (security): op 0 matches a different node count after patching"
-            " (1 before, 2 after)",
+            (r["state"], {k: v["state"] for k, v in r["kinds"].items()}),
+            ("applied", {"security": "applied", "compat": "applied"}),
         )
 
 

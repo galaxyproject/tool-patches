@@ -63,15 +63,13 @@ def galaxy_patch(data):
     return validation.patch
 
 
-def mismatch_entry(mismatch, evaluated, units, bodies):
+def mismatch_entry(mismatch, evaluated, units):
     """A mismatch (Galaxy's UnitMismatch, or None) of the unit evaluated (a UnitEvaluation of units, the evaluation's
-    units; bodies: the op bodies of the file's ops) as lint --report, check and deep lint keep it (JSON): {"reason"},
-    with "op", the op it is about as an index into the file's ops, when it is about one op, and for
-    selector_count_changed "matched_before" and "matched_after", the elements the op's selector matched before and
-    after the unit applied. For undoes_earlier_unit, "unit" (this unit's kind), "earlier_unit" (the kind of the unit it
-    undoes) and "earlier_op" (that unit's op it no longer leaves in place, a file index), "op" (the op of this unit that
-    undid it: engine.undoing_op, as Galaxy names the earlier op only) and, when the earlier op still reads as applied
-    but its selector matches another number of elements, "matched_before" and "matched_after". None without a
+    units) as lint --report, check and deep lint keep it (JSON): {"reason"}, with "op", the op it is about as an index
+    into the file's ops, when it is about one op, and for selector_count_changed "matched_before" and "matched_after",
+    the elements the op's selector matched before and after the unit applied. For undoes_earlier_unit, "op" is the op of
+    this unit that undid the earlier one (Galaxy's op_index), "unit" this unit's kind, "earlier_unit" the kind of the
+    unit it undoes and "earlier_op" that unit's op it no longer leaves in place (a file index). None without a
     mismatch."""
     if mismatch is None:
         return None
@@ -80,9 +78,11 @@ def mismatch_entry(mismatch, evaluated, units, bodies):
         out["op"] = evaluated.ops[mismatch.op_index]
     if mismatch.reason == G.MismatchReason.UNDOES_EARLIER_UNIT:
         earlier = next(u for u in units if u.kind == mismatch.earlier_unit)
-        earlier_op = earlier.ops[mismatch.earlier_op_index]
-        out["op"] = engine.undoing_op(evaluated, bodies, bodies[earlier_op])
-        out.update(unit=str(evaluated.kind), earlier_unit=str(mismatch.earlier_unit), earlier_op=earlier_op)
+        out.update(
+            unit=str(evaluated.kind),
+            earlier_unit=str(mismatch.earlier_unit),
+            earlier_op=earlier.ops[mismatch.earlier_op_index],
+        )
     if mismatch.matched_before is not None:
         out.update(matched_before=mismatch.matched_before, matched_after=mismatch.matched_after)
     return out
@@ -157,7 +157,7 @@ def galaxy_units(data, root, galaxy_series=None, tool_dir=None):
         )
         if result is not None:
             # Galaxy's mismatches lists every rule broken, its mismatch first: each entry built once
-            mismatches = tuple(mismatch_entry(m, evaluated, evaluation.units, file_bodies) for m in result.mismatches)
+            mismatches = tuple(mismatch_entry(m, evaluated, evaluation.units) for m in result.mismatches)
             unit = dataclasses.replace(
                 unit,
                 state=result.state,
@@ -258,10 +258,10 @@ def check_outcome(root, check):
     finds (it fails on that), for a present check what it finds (it passes on that), or, for a present check with within
     that fails, the elements of within under which it finds nothing. A find is the text the pattern matches, or, without
     a pattern, the element itself, its path and start tag (engine.show_hit, from Galaxy's CheckHit); a within element by
-    its path and start tag too (engine.show_element: Galaxy gives its path only)."""
+    its path and start tag too (engine.show_hit, from Galaxy's UnmatchedElement)."""
     evaluation = G.evaluate_check(root, G.model.PatchCheck.model_validate(check))
     if evaluation.unmatched_within:
-        return False, [engine.show_element(root, site.path) for site in evaluation.unmatched_within]
+        return False, [engine.show_hit(site) for site in evaluation.unmatched_within]
     shown = [hit.match if hit.match is not None else engine.show_hit(hit) for hit in evaluation.hits]
     return evaluation.passed, shown
 
@@ -373,8 +373,6 @@ def mismatch_message(mismatch):
         return f"op {m['op']} matches a different node count after patching {counts}"
     if reason == str(G.MismatchReason.UNDOES_EARLIER_UNIT):
         undone = f"op {m['op']} ({m['unit']}) undoes op {m['earlier_op']} ({m['earlier_unit']})"
-        if counts:
-            return f"{undone}: op {m['earlier_op']} matches a different node count after patching {counts}"
         return f"{undone}: op {m['earlier_op']} doesn't read as applied after patching"
     if reason == str(G.MismatchReason.PARAMETER_MODEL_CHANGED):
         return "parameter model changed after patching"
@@ -792,59 +790,19 @@ def reason_below_proposal(data, patch=None):
     return None
 
 
-def null_fields(data, ignored=()):
-    """Where a patch file's data writes null (YAML's ~, or a key without a value), as Galaxy writes locations
-    (checks[0].present.within): Galaxy reads null in a field it takes as optional as the field left out, where this
-    collection's own tools read the key. provenance (lint's own rules read it) and fixes (free-form to Galaxy) are read
-    at the top only: a null provenance or fixes, not a null inside them. A place Galaxy reports as ignored (an unknown
-    key; ignored: PatchFile.ignored), or one inside it, is left to that line."""
-    out = []
-
-    def walk(value, where):
-        if value is None:
-            out.append(where)
-        elif isinstance(value, dict):
-            for k, v in value.items():
-                walk(v, f"{where}.{k}")
-        elif isinstance(value, list):
-            for i, v in enumerate(value):
-                walk(v, f"{where}[{i}]")
-
-    for k, v in data.items():
-        if k in ("provenance", "fixes"):
-            out += [str(k)] if v is None else []
-        else:
-            walk(v, str(k))
-    return [w for w in out if not any(w == i or w.startswith((f"{i}.", f"{i}[")) for i in ignored)]
-
-
 def policy_problems(data, patch):
     """This collection's own rules for a patch file (docs/format.md#lint), on top of Galaxy's format: what it takes
-    (compat files, its keys, a file-level needed_from, galaxy_change, provenance), how it writes them (one ref per
-    galaxy_change entry, full commit shas, add_element's position, no placeholder text) and its authoring rules (a reason
-    below Galaxy's proposed level, the first sanitizer, provenance and open_upstream). patch is
-    Galaxy's model of data, None when Galaxy refuses the file: the rules that read the ops and checks run on it."""
+    (compat files, its keys, a file-level needed_from, galaxy_change, provenance), how it writes them (full commit shas,
+    add_element's position, no placeholder text) and its authoring rules (a reason below Galaxy's proposed level, the
+    first sanitizer, provenance and open_upstream). patch is Galaxy's model of data, None when Galaxy refuses the file:
+    the rules that read the ops and checks run on it."""
     if not isinstance(data, dict):
         return []
-    # (a file Galaxy refuses for a null says so itself)
-    nulls = (
-        [f"{where} is null; leave the key out" for where in null_fields(data, patch.ignored)]
-        if patch is not None
-        else []
-    )
     galaxy_fields = set(G.model.PatchFile.model_fields)
-    errs = nulls + [
-        f"{k} isn't used in this collection" for k in data if k in galaxy_fields and k not in spec.TOP_LEVEL_ORDER
-    ]
+    errs = [f"{k} isn't used in this collection" for k in data if k in galaxy_fields and k not in spec.TOP_LEVEL_ORDER]
     errs += [f"{k} is required" for k in spec.REQUIRED_KEYS if k not in data]
     if "kind" in data and data["kind"] not in spec.COLLECTION_KINDS:
         errs.append(f"kind must be one of {spec.COLLECTION_KINDS} in this collection")
-    changes = data.get("galaxy_change")
-    errs += [
-        f"galaxy_change[{j}]: needs exactly one of pr and commit"
-        for j, g in enumerate(changes if isinstance(changes, list) else [])
-        if isinstance(g, dict) and sum(r in g for r in spec.GALAXY_CHANGE_REFS) != 1
-    ]
     errs += _policy_upstream(data.get("upstream"))
     if isinstance(data.get("reproducibility_doc"), str) and data["reproducibility_doc"].strip() == "TODO":
         errs.append(f"reproducibility_doc {PLACEHOLDER}")
@@ -1179,6 +1137,12 @@ def lint_collection(collection_root, contents=None, report=None):
     return n, problems
 
 
+def is_format_version(value):
+    """Whether value is the format_version Galaxy reads, the integer itself: not true or 1.0, which equal it in Python
+    (Galaxy reads values with their YAML type)."""
+    return type(value) is int and value == spec.FORMAT_VERSION
+
+
 def collection_problems(collection_root):
     """Lint of collection.yml: its keys, format_version 1, a CalVer version, and a digest that is Galaxy's
     (collection_digest). A collection.yml whose format_version isn't 1 is reported once, as that (Galaxy can't read it
@@ -1188,7 +1152,7 @@ def collection_problems(collection_root):
     cerrs = []
     if not isinstance(c, dict) or set(c) != spec.COLLECTION_KEYS:
         cerrs.append(f"keys must be {sorted(spec.COLLECTION_KEYS)}")
-    if not isinstance(c, dict) or c.get("format_version") != spec.FORMAT_VERSION:
+    if not isinstance(c, dict) or not is_format_version(c.get("format_version")):
         return [*cerrs, f"format_version must be {spec.FORMAT_VERSION}"]
     if not re.fullmatch(r"\d{4}\.\d{2}\.\d{2}", str(c.get("version"))):
         cerrs.append("version must be a CalVer date YYYY.MM.DD (quoted)")

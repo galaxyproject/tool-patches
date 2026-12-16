@@ -14,9 +14,9 @@ inputs and reports every difference, in four categories:
   the unit deep lint judges (checker.file_unit: for a mixed file without kind, Galaxy's units combined), each unit's
   state, file ops and mismatch (units), the patched tree of Galaxy's engine (plan_units, evaluate_unit) against the
   tooling's, and the tree loaded with every unit applied; each undoes_earlier_unit mismatch of every unit (undo:
-  Galaxy's UnitMismatch fields, the earlier op numbered in the file by plain index arithmetic, against lint's JSON;
-  tests/test_shared_cases.py's mixed files make sure there are some); and each op's reach into requirements, lint's
-  rule (which reads the tree) against Galaxy's (the op);
+  Galaxy's UnitMismatch fields, the undoing and the earlier op numbered in the file by plain index arithmetic, against
+  lint's JSON; tests/test_shared_cases.py's mixed files make sure there are some); and each op's reach into
+  requirements, lint's rule (which reads the tree) against Galaxy's (the op);
 - checks: each check on each content the tests evaluate it on (checker.check_outcome), and each file's checks on the
   content it was written for and on the tree loaded from it, Galaxy's check_passes against the tooling's;
 - selectors: each selector of the files the tests and the repository lint, and a fuzz set, Galaxy's selector_problems
@@ -91,9 +91,7 @@ FUZZ_SIZE = 20000
 _COMPAT_ONLY = "this collection takes compat files only"
 _KEYS = "a field of Galaxy's format this collection doesn't take (it takes the keys of spec.TOP_LEVEL_ORDER)"
 _UPSTREAM = "upstream entries are metadata to Galaxy; how this collection writes them is its own"
-_GALAXY_CHANGE = (
-    "galaxy_change is metadata to Galaxy (optional, either ref or none); this collection requires it, one ref"
-)
+_GALAXY_CHANGE = "galaxy_change is metadata to Galaxy (optional); this collection requires it"
 _PROVENANCE = "provenance is the collection's own metadata (deep lint's inputs), which Galaxy doesn't read"
 _PLACEHOLDER = "authoring rule: a text field says something (Galaxy takes white space and TODO)"
 POLICY = {
@@ -111,7 +109,6 @@ POLICY = {
     r"upstream\[N\]: (dropped|variant) is blank": _PLACEHOLDER,
     r"needed_from is required": "a compat file names the Galaxy series it is needed from at the top; " + _COMPAT_ONLY,
     r"galaxy_change is required": _GALAXY_CHANGE,
-    r"galaxy_change\[N\]: needs exactly one of pr and commit": _GALAXY_CHANGE,
     r"provenance is required": _PROVENANCE,
     r"provenance: unknown key \w+": _PROVENANCE,
     r"provenance\.authored_against must be a non-empty list": _PROVENANCE,
@@ -154,10 +151,6 @@ POLICY = {
     r"checks\[N\]: a param's first <sanitizer> is the only one Galaxy reads: write sanitizer\[1\] \(first predicate\) in"
     r" (path|within)": "authoring rule: a present check reads the sanitizer Galaxy reads",
     r"checks\[N\]: reason is blank or a placeholder \(TODO\); say what the check guards against": _PLACEHOLDER,
-    r"[\w.\[\]]+ is null; leave the key out": (
-        "one form: Galaxy reads null in an optional field as the field left out, where this collection's tools read the"
-        " key"
-    ),
 }
 POLICY_HITS: Counter = Counter()  # pattern -> lint messages it matched
 
@@ -508,10 +501,9 @@ def combined_state(states):
 
 
 def mismatch_dict(result, indexes, kind=None, units=()):
-    """A unit's mismatch (Galaxy's UnitMismatch) as lint reports one: reason, the op numbered in the file, counts; for
-    undoes_earlier_unit the unit's kind and the earlier unit's kind and op, numbered in the file (units: galaxy_evaluate's
-    units). Not the op that undid it, which Galaxy doesn't name (lint's comes from engine.undoing_op: compare_ops leaves
-    it out)."""
+    """A unit's mismatch (Galaxy's UnitMismatch) as lint reports one: reason, the op numbered in the file (for
+    undoes_earlier_unit the op that undid the earlier one), counts; for undoes_earlier_unit the unit's kind and the
+    earlier unit's kind and op, numbered in the file (units: galaxy_evaluate's units)."""
     mismatch = result.mismatch if result is not None else None
     if mismatch is None:
         return None
@@ -530,7 +522,7 @@ def galaxy_evaluate(data, root, galaxy_series, tool_path=None):
     """([(kind, state, input tree, UnitResult or None, op bodies, their file indexes)], loaded tree): the units as
     Galaxy's engine evaluates them, each on the tree the ones before leave and refused when it undoes one of them, and
     the tree Galaxy loads (without site policy; a script_sha256 guard that doesn't match, read in tool_path's directory,
-    mismatches every unit), from the engine's own functions (plan_units, evaluate_unit with earlier_unit,
+    mismatches every unit), from the engine's own functions (plan_units, evaluate_unit with EarlierUnit,
     check_script_guard) rather than evaluate_patch_file, which the tooling calls."""
     failure = None
     if data.get("script_sha256"):
@@ -560,20 +552,19 @@ def galaxy_evaluate(data, root, galaxy_series, tool_path=None):
     return units, tree
 
 
-def compare_undo(report, item, result, units, mine):
-    """Each undoes_earlier_unit mismatch of a unit (result: Galaxy's UnitResult, every rule) against lint's (mine: the
-    unit as evaluate_file's kinds give it, its mismatches): Galaxy's reason, earlier unit, the earlier op numbered in the
-    file by index arithmetic on Galaxy's units (units: galaxy_evaluate's), and the counts, independently of
-    checker.mismatch_entry. The op that undid it is lint's alone (engine.undoing_op; tests/test_shared_cases.py pins
-    it)."""
+def compare_undo(report, item, result, indexes, units, mine):
+    """Each undoes_earlier_unit mismatch of a unit (result: Galaxy's UnitResult, every rule; indexes: its ops' indexes in
+    the file) against lint's (mine: the unit as evaluate_file's kinds give it, its mismatches): Galaxy's reason, the op
+    of the unit that undid the earlier one and the earlier unit and op, both numbered in the file by index arithmetic on
+    Galaxy's units (units: galaxy_evaluate's), independently of checker.mismatch_entry."""
     undo = str(G.MismatchReason.UNDOES_EARLIER_UNIT)
     theirs = []
     for m in result.mismatches if result is not None else ():
         if m.reason == G.MismatchReason.UNDOES_EARLIER_UNIT:
-            earlier = next(indexes for kind, *_, indexes in units if kind == m.earlier_unit)
-            theirs.append((undo, str(m.earlier_unit), earlier[m.earlier_op_index], m.matched_before, m.matched_after))
+            earlier = next(ops for kind, *_, ops in units if kind == m.earlier_unit)
+            theirs.append((undo, indexes[m.op_index], str(m.earlier_unit), earlier[m.earlier_op_index]))
     ours = [
-        (m["reason"], m.get("earlier_unit"), m.get("earlier_op"), m.get("matched_before"), m.get("matched_after"))
+        (m["reason"], m.get("op"), m.get("earlier_unit"), m.get("earlier_op"))
         for m in mine.get("mismatches") or ()
         if m["reason"] == undo
     ]
@@ -636,16 +627,13 @@ def compare_ops(report, corpus):
                 "ops": indexes,
                 "mismatch": mismatch_dict(unit_result, indexes, unit_kind, units),
             }
-            ours_mismatch = mine.get("mismatch")
-            if ours_mismatch and ours_mismatch["reason"] == str(G.MismatchReason.UNDOES_EARLIER_UNIT):
-                ours_mismatch = {k: v for k, v in ours_mismatch.items() if k != "op"}
-            ours_unit = {"state": mine.get("state"), "ops": mine.get("ops"), "mismatch": ours_mismatch}
+            ours_unit = {"state": mine.get("state"), "ops": mine.get("ops"), "mismatch": mine.get("mismatch")}
             sig = None
             if ours_unit != theirs_unit:
                 differs = ", ".join(k for k in ours_unit if ours_unit[k] != theirs_unit[k])
                 sig = f"unit {differs}: lint {ours_unit} / galaxy {theirs_unit}"
             report.compare("ops: units", f"{item} {unit_kind}", sig, what)
-            compare_undo(report, f"{item} {unit_kind}", unit_result, units, mine)
+            compare_undo(report, f"{item} {unit_kind}", unit_result, indexes, units, mine)
         # lint reads the tree (matched elements and their ancestors, and the fragments); Galaxy the op alone
         for unit_kind, _, tree, _, bodies, _ in unit:
             for i, body in enumerate(bodies):

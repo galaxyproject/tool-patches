@@ -17,7 +17,6 @@ UNIT_ORDER = (PYTHON2TO3, SECURITY, COMPAT)
 # switch for the parameter-model rule. Lint reports every other field Galaxy ignores or drops.
 CARRIED_FIELDS = ("param_model",)
 
-GALAXY_CHANGE_REFS = ("pr", "commit")  # each galaxy_change entry has exactly one of these (Galaxy: either, or none)
 REPO_NAME = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 # The keys of an upstream entry, in the order files list them. subset: true marks a patch that takes only part of the
 # PR; dropped and variant (at least one with subset) say what it leaves out and how its fix differs from upstream's.
