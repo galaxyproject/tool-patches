@@ -404,9 +404,10 @@ def compare_format(report, corpus):
 
 
 def lint_selector_lines(path):
-    """The messages lint reports at the op's location for a file whose one op (replace_text) has path as its selector."""
+    """The messages lint reports at the op path's location for a file whose one op (replace_text) has path as its
+    selector."""
     op = {"replace_text": {"path": path, "old": "a", "new": "b", "occurrences": 1}}
-    prefix = "ops[0].replace_text: "
+    prefix = "ops[0].replace_text.path: "
     lines = checker.lint_patch({**copy.deepcopy(test_checker.BASE), "ops": [op]})
     return [line.removeprefix(prefix) for line in lines if line.startswith(prefix)]
 
@@ -555,7 +556,7 @@ def galaxy_evaluate(data, root, galaxy_series, tool_path=None):
         if result.state == G.engine.APPLIED:
             tree = result.tree
         if result.state in (G.engine.APPLIED, G.engine.ALREADY_APPLIED):
-            earlier.append(G.engine.earlier_unit(kind, tree, bodies))
+            earlier.append(G.engine.EarlierUnit(kind, tuple(bodies)))
     return units, tree
 
 

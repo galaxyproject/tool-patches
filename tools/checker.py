@@ -261,7 +261,7 @@ def check_outcome(root, check):
     its path and start tag too (engine.show_element: Galaxy gives its path only)."""
     evaluation = G.evaluate_check(root, G.model.PatchCheck.model_validate(check))
     if evaluation.unmatched_within:
-        return False, [engine.show_element(root, path) for path in evaluation.unmatched_within]
+        return False, [engine.show_element(root, site.path) for site in evaluation.unmatched_within]
     shown = [hit.match if hit.match is not None else engine.show_hit(hit) for hit in evaluation.hits]
     return evaluation.passed, shown
 
