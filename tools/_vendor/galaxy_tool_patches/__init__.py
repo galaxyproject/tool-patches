@@ -56,8 +56,10 @@ from .model import (
     AdvisoryInfo,
     CodeEntry,
     CollectionRef,
+    NULL_ENTRY_MESSAGE,
     NULL_MESSAGE,
     NULL_VALUE,
+    op_touches_requirements,
     patches_as_dicts,
     PatchFile,
     PatchPolicy,
@@ -71,6 +73,7 @@ from .model import (
     UpstreamInfo,
     validate_patch_data,
 )
+from .xmlutil import selector_reaches_requirements
 
 __all__ = (
     "AdvisoryInfo",
@@ -98,8 +101,10 @@ __all__ = (
     "load_tool_patch_database",
     "MismatchReason",
     "NotAKeyReason",
+    "NULL_ENTRY_MESSAGE",
     "NULL_MESSAGE",
     "NULL_VALUE",
+    "op_touches_requirements",
     "OpApplication",
     "OpsApplication",
     "OpsEvaluation",
@@ -121,6 +126,7 @@ __all__ = (
     "ScriptGuardOutcome",
     "ScriptGuardResult",
     "selector_problems",
+    "selector_reaches_requirements",
     "SkippedPath",
     "ToolPatchCollectionsSummary",
     "ToolPatchDatabase",

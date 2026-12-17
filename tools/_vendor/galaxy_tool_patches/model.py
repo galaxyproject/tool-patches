@@ -10,7 +10,8 @@ written for a newer Galaxy still loads. Authoring rules live in the collection's
 
 Values are read with their YAML type: a number is not read as a boolean or a string, nor a boolean or a float as an
 integer. An optional key is left out, not given null: an explicit null makes the file invalid, in metadata too, unless
-null is the field's documented value (a code's ``url``).
+null is the field's documented value (a code's ``url``). So does a null entry of a list or of ``codes.yml``'s
+``codes``: it is reported where it is, never left out like a wrongly typed entry.
 
 Because Galaxy ignores metadata it doesn't know, a new field that changes whether or how ops apply needs a
 ``format_version`` bump: older releases would otherwise apply the ops without it.
@@ -32,6 +33,7 @@ from typing import (
     Optional,
     Pattern,
     Tuple,
+    TypeVar,
     Union,
 )
 
@@ -131,9 +133,19 @@ NonEmptyStr = Annotated[str, Field(strict=True, min_length=1)]
 GitSha = Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{7,40}$")]
 RepoName = Annotated[str, Field(strict=True, pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")]
 PositiveInt = Annotated[int, Field(strict=True, gt=0)]
-# the error type and message of an explicit null where Galaxy reads the key as absent
+# the error type of an explicit null, and its message where Galaxy reads the key as absent
 NULL_VALUE = "null_value"
+"""The pydantic error type of an explicit null that makes a collection's file invalid: on an optional key
+(``NULL_MESSAGE``) or as an entry of a list or mapping (``NULL_ENTRY_MESSAGE``). Such a null is never left out like
+wrongly typed metadata."""
 NULL_MESSAGE = "Input is null; leave the key out"
+"""The message of an explicit null on an optional key (``needed_from: null``), at the key's location (``needed_from``,
+``ops[0].kind``): Galaxy reads the key only as absent. A null on a required key fails as a value of the wrong type,
+with pydantic's message."""
+# the message of a null entry of a list or mapping (same error type)
+NULL_ENTRY_MESSAGE = "Input is null; leave the entry out"
+"""The message of a null entry of a list or mapping (``upstream``, ``galaxy_change``, ``ops``, ``checks``,
+``codes.yml``'s ``codes`` and a code's ``actions``), at the entry's location (``upstream[1]``, ``codes.some_code``)."""
 
 _OPS_ONLY_FIELDS = frozenset(
     {
@@ -145,6 +157,20 @@ _OPS_ONLY_FIELDS = frozenset(
         "script_sha256",
     }
 )
+
+
+_T = TypeVar("_T")
+
+
+def _refuse_null_entry(value: Any) -> Any:
+    if value is None:
+        raise PydanticCustomError(NULL_VALUE, NULL_ENTRY_MESSAGE)
+    return value
+
+
+# An entry of a list or mapping in a collection's file (``List[Entry[UpstreamRef]]``): null fails at the entry's own
+# location with ``NULL_ENTRY_MESSAGE``, whatever the entry's type, and isn't left out like a wrongly typed entry.
+Entry = Annotated[_T, BeforeValidator(_refuse_null_entry)]
 
 
 def level_index(level: ReproducibilityLevel) -> int:
@@ -245,6 +271,8 @@ class FormatModel(BaseModel):
 
     An optional key is left out or given a value: an explicit null on a field with a default fails with
     ``NULL_MESSAGE``, unless the field is ``nullable``. A null on a required field fails as a value of the wrong type.
+    The entries of list and mapping fields are ``Entry``: a null entry fails with ``NULL_ENTRY_MESSAGE``. A patch
+    file's ``provenance`` and ``fixes`` are the exception: their contents aren't validated, nulls included.
     So a plain ``model_dump()``, which writes absent optional fields as null, doesn't validate back: dump with
     ``exclude_none=True`` for the form a file writes.
     """
@@ -273,7 +301,8 @@ class _MetadataModel(FormatModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    # field -> (the values this Galaxy knows, what any other value of the same type is read as)
+    # field -> (the values this Galaxy knows, what any other value of the same type is read as); a list field lists
+    # a value read twice once
     fallbacks: ClassVar[Dict[str, Tuple[Tuple[Any, ...], Any]]] = {}
 
     @classmethod
@@ -294,13 +323,23 @@ class _MetadataModel(FormatModel):
             if get_origin(cls.model_fields[name].annotation) is not list:
                 data[name] = _known_value(value, known, fallback, f"{where}{name}", ignored)
             elif isinstance(value, list):
-                values: List[Any] = []
-                for i, item in enumerate(value):
-                    read = _known_value(item, known, fallback, f"{where}{name}[{i}]", ignored)
-                    if read not in values:
-                        values.append(read)
-                data[name] = values
+                # every entry keeps its index, so that an entry failing validation fails at its own
+                data[name] = [
+                    _known_value(item, known, fallback, f"{where}{name}[{i}]", ignored) for i, item in enumerate(value)
+                ]
         return data
+
+    @field_validator("*", mode="after")
+    @classmethod
+    def _list_each_value_once(cls, value: Any, info: ValidationInfo) -> Any:
+        # after validation, so that duplicates removed don't shift the index an entry's error is reported at
+        if info.field_name not in cls.fallbacks or not isinstance(value, list):
+            return value
+        values: List[Any] = []
+        for item in value:
+            if item not in values:
+                values.append(item)
+        return values
 
 
 def _known_value(value: Any, known: Tuple[Any, ...], fallback: Any, where: str, ignored: List[str]) -> Any:
@@ -319,7 +358,7 @@ class _MetadataFile(_MetadataModel):
 
     # fields whose value is left out, as if absent, when it fails validation
     droppable: ClassVar[FrozenSet[str]] = frozenset()
-    # list or mapping fields whose entries are left out one by one when they fail validation
+    # list or mapping fields whose entries are left out one by one when they fail validation (a null entry fails)
     droppable_entries: ClassVar[FrozenSet[str]] = frozenset()
 
     _ignored: List[str] = PrivateAttr(default_factory=list)
@@ -572,8 +611,28 @@ _OP_TYPES: Dict[type, str] = {
 
 
 def op_touches_requirements(body: OpBody) -> bool:
-    """Static check: the op's fragments hold a requirement element, or its selector can select one
-    (:func:`selector_reaches_requirements`)."""
+    """Whether an op can change a tool's ``requirements``, ``requirement`` or ``container`` elements, read from the op
+    alone: no tool is needed.
+
+    ``body`` is an op's body (``PatchOp.body``: a ``ReplaceText``, ``ReplaceElement``, ``AddElement`` or
+    ``RemoveElement``). True when its selector (``path``, or ``parent`` for add_element) can select a
+    ``requirements``, ``requirement`` or ``container`` element (:func:`selector_reaches_requirements`), or when one of
+    its XML fragments (``old``, ``new``) holds one of those elements at any depth. False when neither does: the op
+    can't select, add or remove a ``requirements``, ``requirement`` or ``container`` element where Galaxy reads
+    requirements (the root's ``requirements`` child and that element's children), so it can't change one. Only those
+    three tags count: False doesn't promise that the op leaves alone the other children of ``requirements`` that
+    Galaxy reads, such as ``resource`` and ``credentials`` (an op on ``requirements/resource`` reads False). A
+    replace_text op has no fragments, so only its selector counts. Where the selector is ambiguous the answer errs
+    towards True, so True doesn't mean the op changes a given tool's requirements.
+
+    Galaxy's ``tool_patch_requirement_changes`` option acts on it. When a site sets it to false, a unit whose ops the
+    file's ``changes_requirements`` describes (``PatchFile.policy_governs``), in a file saying ``changes_requirements:
+    true``, with an op this reads True for, isn't applied, and the tool gets the generated advisory
+    ``requirement_changes_disabled``. Only a unit that would otherwise apply is held back, and the site's
+    ``tool_patch_reproducibility`` cap is checked first: a unit whose file's ``reproducibility`` is above it gets
+    ``reproducibility_above_cap`` instead. Validation reads it too: a file's ``changes_requirements`` must equal
+    whether any of those ops (``PatchFile.policy_ops``) reads True, and a mixed file's compat ops may not.
+    """
     if selector_reaches_requirements(body.selector):
         return True
     return any(fragment_touches_requirements(f) for f in body.fragments)
@@ -754,9 +813,9 @@ class PatchFile(_MetadataFile):
     kind: FileKind
     # the upstream PRs the file follows, for reference; a fix the collection authored, or an advisory no upstream
     # change addresses, has none
-    upstream: List[UpstreamRef] = Field(default_factory=list)
+    upstream: List[Entry[UpstreamRef]] = Field(default_factory=list)
     needed_from: Optional[NeededFrom] = None
-    galaxy_change: Optional[List[GalaxyChange]] = Field(default=None, min_length=1)
+    galaxy_change: Optional[List[Entry[GalaxyChange]]] = Field(default=None, min_length=1)
     reproducibility: Optional[ReproducibilityLevel] = None
     reproducibility_doc: Optional[StrictStr] = None
     reproducibility_reason: Optional[StrictStr] = None
@@ -764,10 +823,10 @@ class PatchFile(_MetadataFile):
     fixes: Any = None
     # the installed script the ops are written for; a missing or different script makes every unit a mismatch
     script_sha256: Optional[ScriptGuard] = None
-    ops: Optional[List[PatchOp]] = Field(default=None, min_length=1)
+    ops: Optional[List[Entry[PatchOp]]] = Field(default=None, min_length=1)
     # what must be absent from, or present in, the loaded tool; a security file with ops or a mixed file with
     # security ops only
-    checks: Optional[List[PatchCheck]] = Field(default=None, min_length=1)
+    checks: Optional[List[Entry[PatchCheck]]] = Field(default=None, min_length=1)
     advisory: Optional[Advisory] = None
     # the collection's own metadata: any mapping with string keys, its contents unvalidated like fixes; not acted on
     provenance: Optional[Dict[str, Any]] = None
@@ -919,7 +978,7 @@ class PatchFile(_MetadataFile):
         return problems
 
 
-_CHECK_LIST: TypeAdapter[List[PatchCheck]] = TypeAdapter(Annotated[List[PatchCheck], Field(min_length=1)])
+_CHECK_LIST: TypeAdapter[List[PatchCheck]] = TypeAdapter(Annotated[List[Entry[PatchCheck]], Field(min_length=1)])
 
 
 def standalone_checks(data: Any) -> Optional[List[PatchCheck]]:
@@ -1050,7 +1109,7 @@ class CodeEntry(_MetadataModel):
     message: StrictStr
     # a code without a link says url: null (the collection's lint asks for the key)
     url: Optional[StrictStr] = None
-    actions: List[AdvisoryAction]
+    actions: List[Entry[AdvisoryAction]]
 
     nullable = frozenset({"url"})
 
@@ -1063,7 +1122,7 @@ class CodeEntry(_MetadataModel):
 
 class CodesFile(_MetadataFile):
     format_version: StrictFormatVersion
-    codes: Dict[str, CodeEntry]
+    codes: Dict[str, Entry[CodeEntry]]
 
     # an entry that fails validation is left out; its advisories show without a level or message
     droppable_entries = frozenset({"codes"})
