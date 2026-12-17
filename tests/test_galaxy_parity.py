@@ -473,7 +473,7 @@ def galaxy_units(data, galaxy_series):
     """[(kind, [op bodies], [their indexes in the file's ops])] in the order Galaxy applies them, without the ops gated
     out by needed_from: plan_units of the file when Galaxy's model takes it, else planned from its ops (each validated
     alone) the same way."""
-    patch, _ = _galaxy_validate(G.model.PatchFile, data)
+    patch, _ = _galaxy_validate(G.PatchFile, data)
     if patch is not None:
         out = []
         for u in G.engine.plan_units(patch, galaxy_series):
@@ -643,7 +643,7 @@ def compare_ops(report, corpus):
         for unit_kind, _, tree, _, bodies, _ in unit:
             for i, body in enumerate(bodies):
                 a = _classify(engine.touches_requirements, tree.getroot(), body)
-                b = _classify(lambda _, body: G.model.op_touches_requirements(body), tree.getroot(), body)
+                b = _classify(lambda _, body: G.op_touches_requirements(body), tree.getroot(), body)
                 sig = None if a == b else f"{type(body).__name__}: lint {a} / galaxy {b}"
                 report.compare("ops: touches requirements", f"{item} {unit_kind} op {i}", sig, what)
         patched = r.get("_patched")
@@ -667,7 +667,7 @@ def compare_file_checks(report, item, data, root, ours_loaded, galaxy_loaded):
                 report.compare(f"checks: file on {role} content", f"{item} check {i}", sig, error)
                 continue
             a = _passes(lambda r, c: checker.check_outcome(r, c)[0], ours_root, check)
-            b = _passes(G.checks.check_passes, galaxy_root, parsed)
+            b = _passes(G.check_passes, galaxy_root, parsed)
             sig = None if a == b else f"{role}, {_check_shape(check)}: lint {a} / galaxy {b}"
             report.compare(f"checks: file on {role} content", f"{item} check {i}", sig)
 
@@ -680,7 +680,7 @@ def compare_checks(report, corpus):
             report.compare("checks: tests' evaluations", item, sig, error)
             continue
         a = _passes(lambda r, c: checker.check_outcome(r, c)[0], root, check)
-        b = _passes(G.checks.check_passes, root, parsed)
+        b = _passes(G.check_passes, root, parsed)
         sig = None if a == b else f"{_check_shape(check)}: lint {a} / galaxy {b}"
         report.compare("checks: tests' evaluations", item, sig)
 
@@ -700,7 +700,7 @@ def compare_collection(report):
     handler = Collect(logging.WARNING)
     G.collection.log.addHandler(handler)
     try:
-        collection = G.collection.PatchCollection(ROOT)
+        collection = G.PatchCollection(ROOT)
         loaded = {rel: collection.load(rel) for rel in collection.paths()}
     finally:
         G.collection.log.removeHandler(handler)

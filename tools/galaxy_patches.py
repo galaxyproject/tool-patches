@@ -6,11 +6,13 @@ evaluation, selector rules, keys and collection loading. Our code reaches the pa
 
     import galaxy_patches
 
-    galaxy_patches.model.PatchFile.model_validate(data)
+    galaxy_patches.PatchFile.model_validate(data)
     galaxy_patches.engine.evaluate_unit(tree, bodies)
     galaxy_patches.evaluate_check(root, check)
 
-It exposes the package's submodules (SUBMODULES) and the names of the package root's __all__, in that order.
+It exposes the package's submodules (SUBMODULES) and the names of the package root's __all__, in that order. Use a
+name from the root when the root exports it (galaxy_patches.PatchFile, galaxy_patches.op_touches_requirements), and a
+submodule only for what the root doesn't export (galaxy_patches.engine.APPLIED, galaxy_patches.xmlutil.parse_fragment).
 
 Which copy wins: the installed package whenever the galaxy-tool-util this interpreter imports has it, whatever its
 version (even one older than the vendored commit); the vendored copy only when that galaxy-tool-util lacks the package.

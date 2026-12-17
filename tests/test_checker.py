@@ -161,6 +161,11 @@ class StaticLintTest(unittest.TestCase):
                 " fragment (this collection takes no changes_requirements)",
             ],
         )
+        # only those three tags count (op_touches_requirements' docstring): neither Galaxy nor this rule reads an op on
+        # another child of requirements, such as resource or credentials, as touching requirements
+        op = {"replace_text": {"path": "requirements/resource", "old": "1", "new": "2", "occurrences": 1}}
+        self.assertFalse(galaxy_patches.op_touches_requirements(galaxy_patches.model.PatchOp.model_validate(op).body))
+        self.assertClean(patch(ops=[op]))
 
     def test_a_null_is_galaxys_refusal(self):
         # Galaxy refuses an explicit null in an optional field, at the field, with its own message

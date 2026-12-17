@@ -264,6 +264,21 @@ FORMAT_CASES: tuple = (
         ],
     ),
     (
+        # refused at each entry, all together, never dropped like a wrongly typed entry
+        "a null list entry",
+        _SECURITY
+        + b"upstream:\n- {repo: a/b, pr: 1, merge_commit: abcdef1}\n- ~\ngalaxy_change: [~]\n"
+        + _OP
+        + b"- ~\nchecks:\n- ~\n- present: {path: command, pattern: x, reason: r}\n",
+        False,
+        [
+            "upstream[1]: Input is null; leave the entry out",
+            "galaxy_change[0]: Input is null; leave the entry out",
+            "ops[1]: Input is null; leave the entry out",
+            "checks[0]: Input is null; leave the entry out",
+        ],
+    ),
+    (
         "what Galaxy ignores and drops",
         _SECURITY
         + b"foo: 1\nparam_model: unknown\nupstream:\n- {repo: a/b, pr: 0, merge_commit: abcdef1}\n"
@@ -398,8 +413,9 @@ class SharedCasesTest(unittest.TestCase):
                 self.assertEqual(got, want)
 
     def test_an_undo_mismatch_without_the_later_op(self):
-        # Galaxy's unit loop always names the op that undid the earlier one (op_index); a mismatch without it, built
-        # here by hand, is kept and worded without it
+        # Galaxy's evaluate_patch_file and evaluate_ops always name the op that undid the earlier one (op_index's
+        # docstring on UnitMismatch); the field is Optional, so a mismatch without it, built here by hand, is kept and
+        # worded without it
         G = galaxy_patches
         mismatch_entry = getattr(checker, "mismatch_entry", None) or checker.engine.mismatch_entry
         tree = G.xmlutil.parse_fragment(TOOL).getroottree()

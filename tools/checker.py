@@ -74,6 +74,9 @@ def mismatch_entry(mismatch, evaluated, units):
     if mismatch is None:
         return None
     out = {"reason": str(mismatch.reason)}
+    # None for a reason about no one op. For undoes_earlier_unit, never None through evaluate_patch_file, evaluate_ops
+    # or a database load (UnitMismatch.op_index's docstring); the field is Optional, so an undo without it is kept,
+    # worded without the later op (mismatch_message)
     if mismatch.op_index is not None:
         out["op"] = evaluated.ops[mismatch.op_index]
     if mismatch.reason == G.MismatchReason.UNDOES_EARLIER_UNIT:
@@ -372,7 +375,7 @@ def mismatch_message(mismatch):
     if reason == str(G.MismatchReason.SELECTOR_COUNT_CHANGED):
         return f"op {m['op']} matches a different node count after patching {counts}"
     if reason == str(G.MismatchReason.UNDOES_EARLIER_UNIT):
-        # (Galaxy names the later op always in its unit loop; a mismatch without it is worded without it)
+        # (Galaxy always names the later op: UnitMismatch.op_index's docstring; a mismatch without it is worded without it)
         later = f"op {m['op']} ({m['unit']})" if "op" in m else f"a later {m['unit']} op"
         undone = f"{later} undoes op {m['earlier_op']} ({m['earlier_unit']})"
         return f"{undone}: op {m['earlier_op']} doesn't read as applied after patching"
@@ -702,7 +705,7 @@ def _policy_ops(data):
             body = G.model.PatchOp.model_validate(op).body
         except ValueError:
             continue  # Galaxy's lines say why
-        if G.model.op_touches_requirements(body):
+        if G.op_touches_requirements(body):
             errs.append(
                 f"ops[{i}]: compat ops can't touch requirements, requirement or container elements, in a selector or a"
                 " fragment (this collection takes no changes_requirements)"
@@ -767,7 +770,7 @@ def galaxy_propose_level(ops):
     unusual = False
     for op in ops:
         tags = _galaxy_op_tags(op.body)
-        if G.model.op_touches_requirements(op.body):
+        if G.op_touches_requirements(op.body):
             return "ordinary_inputs"
         if "validator" in tags and tags <= _GALAXY_VALIDATOR_TAGS:
             continue
@@ -802,7 +805,7 @@ def policy_problems(data, patch):
     the rules that read the ops and checks run on it."""
     if not isinstance(data, dict):
         return []
-    galaxy_fields = set(G.model.PatchFile.model_fields)
+    galaxy_fields = set(G.PatchFile.model_fields)
     errs = [
         f"{k}: {k} isn't used in this collection" for k in data if k in galaxy_fields and k not in spec.TOP_LEVEL_ORDER
     ]

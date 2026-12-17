@@ -70,7 +70,7 @@ import sys
 from lxml import etree
 sys.path.insert(0, {TOOLS!r})
 import galaxy_patches as g
-patch = g.model.PatchFile.model_validate({{
+patch = g.PatchFile.model_validate({{
     "format_version": 1,
     "kind": "security",
     "reproducibility": "unusual_inputs",
@@ -83,8 +83,8 @@ tree = etree.ElementTree(etree.fromstring('<tool id="t" name="t" version="1"><co
 result = g.engine.evaluate_unit(tree, [op.body for op in unit.ops])
 assert result.state == g.engine.APPLIED, result
 assert result.tree.getroot().findtext("command") == "echo '$x'"
-assert not g.checks.check_passes(tree.getroot(), patch.checks[0])
-assert g.checks.check_passes(result.tree.getroot(), patch.checks[0])
+assert not g.check_passes(tree.getroot(), patch.checks[0])
+assert g.check_passes(result.tree.getroot(), patch.checks[0])
 print(g.SOURCE)
 """
 
