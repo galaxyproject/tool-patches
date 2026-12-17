@@ -121,6 +121,7 @@ MismatchReason = _root.MismatchReason
 NotAKeyReason = _root.NotAKeyReason
 NULL_ENTRY_MESSAGE = _root.NULL_ENTRY_MESSAGE
 NULL_MESSAGE = _root.NULL_MESSAGE
+NULL_REQUIRED_MESSAGE = _root.NULL_REQUIRED_MESSAGE
 NULL_VALUE = _root.NULL_VALUE
 op_touches_requirements = _root.op_touches_requirements
 OpApplication = _root.OpApplication
