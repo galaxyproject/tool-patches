@@ -1129,8 +1129,9 @@ class CollectionLintTest(unittest.TestCase):
             return checker.collection_problems(root)
 
     def test_a_wrong_format_version_is_reported_once(self):
-        # Galaxy reads values with their YAML type: true and 1.0 aren't 1
-        for value in ("2", "true", "1.0"):
+        # Galaxy reads values with their YAML type: true and 1.0 aren't 1; a null is this rule's too, before Galaxy reads
+        # the file (Galaxy's own line for it, "give the key a value", isn't printed beside it)
+        for value in ("2", "true", "1.0", "~"):
             problems = self.collection_problems(f'name: c\nversion: "2026.12.07"\nformat_version: {value}\ndigest: x\n')
             self.assertEqual(problems, ["format_version must be 1"], value)
 

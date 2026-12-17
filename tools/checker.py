@@ -544,14 +544,14 @@ PLACEHOLDER = "is blank or a placeholder (TODO)"
 
 
 def _policy_upstream(ups):
-    """This collection's rules for upstream entries, on top of Galaxy's (which drops an entry that fails validation, and
-    ignores an unknown key or merge_state): compat only, a full merge commit, subset written only as true, and its
-    notes (dropped, variant) only with subset: true, which needs one of them."""
+    """This collection's rules for upstream entries, on top of Galaxy's (which refuses a null in an entry, drops an entry
+    with a wrongly typed value, and ignores an unknown key or merge_state): compat only, a full merge commit, subset
+    written only as true, and its notes (dropped, variant) only with subset: true, which needs one of them."""
     errs = []
     for j, u in enumerate(ups if isinstance(ups, list) else []):
         if not isinstance(u, dict):
             continue
-        if "kind" in u and u["kind"] != spec.COMPAT:
+        if u.get("kind") not in (None, spec.COMPAT):  # a null is Galaxy's to refuse
             errs.append(f"upstream[{j}]: kind must be compat in this collection")
         commit = u.get("merge_commit")
         if isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{7,39}", commit):
@@ -697,7 +697,7 @@ def _policy_ops(data):
     for i, op in enumerate(ops if isinstance(ops, list) else []):
         if not isinstance(op, dict):
             continue
-        if "kind" in op and op["kind"] != spec.COMPAT:
+        if op.get("kind") not in (None, spec.COMPAT):  # a null is Galaxy's to refuse
             errs.append(f"ops[{i}]: kind must be compat in this collection")
         if isinstance(op.get("add_element"), dict) and "position" not in op["add_element"]:
             errs.append(f"ops[{i}]: add_element's position is written out (first, last, before:<path> or after:<path>)")
@@ -810,7 +810,7 @@ def policy_problems(data, patch):
         f"{k}: {k} isn't used in this collection" for k in data if k in galaxy_fields and k not in spec.TOP_LEVEL_ORDER
     ]
     errs += [f"{k}: {k} is required" for k in spec.REQUIRED_KEYS if k not in data]
-    if "kind" in data and data["kind"] not in spec.COLLECTION_KINDS:
+    if data.get("kind") not in (None, *spec.COLLECTION_KINDS):  # a missing or null kind is Galaxy's to refuse
         errs.append(f"kind: kind must be one of {spec.COLLECTION_KINDS} in this collection")
     errs += _policy_upstream(data.get("upstream"))
     if isinstance(data.get("reproducibility_doc"), str) and data["reproducibility_doc"].strip() == "TODO":

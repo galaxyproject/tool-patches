@@ -7,7 +7,8 @@ file's state, mismatch (as the report and check write it), deep lint's message f
 state, ops, mismatch and mismatches. Then why_not_a_key's words for Galaxy's reasons a path isn't a key, and the lines
 lint reports for Galaxy's verdict on a file's bytes (checker.format_problems of validate_patch_bytes: Galaxy's problems
 at their locations, and what it ignores or drops but param_model, which both collections carry), and the lines of the
-rules both collections add to Galaxy's format, which they word alike (POLICY_CASES).
+rules both collections add to Galaxy's format, which they word alike (POLICY_CASES), and that none of those rules adds a
+line beside Galaxy's for a null (NULL_CASES).
 """
 
 import copy
@@ -279,6 +280,16 @@ FORMAT_CASES: tuple = (
         ],
     ),
     (
+        # refused at the key, in metadata too: the entry isn't dropped as it is for a wrongly typed value
+        "a null on a required key",
+        _SECURITY + b"upstream:\n- {repo: a/b, pr: 1, merge_commit: ~}\ngalaxy_change:\n- {repo: ~, pr: 1}\n" + _OP,
+        False,
+        [
+            "upstream[0].merge_commit: Input is null; give the key a value",
+            "galaxy_change[0].repo: Input is null; give the key a value",
+        ],
+    ),
+    (
         "what Galaxy ignores and drops",
         _SECURITY
         + b"foo: 1\nparam_model: unknown\nupstream:\n- {repo: a/b, pr: 0, merge_commit: abcdef1}\n"
@@ -383,6 +394,23 @@ POLICY_CASES: tuple = (
 )  # fmt: skip
 
 
+# (name, file, the lines lint reports for it): a null is Galaxy's to report, with no line of either collection's rules
+# beside it (on a required key, as on an optional one)
+NULL_CASES: tuple = (
+    (
+        "a null on a required key of an entry",
+        _compat(upstream=_upstream(merge_commit=None), galaxy_change=[{"repo": None, "pr": 25005}]),
+        [
+            "upstream[0].merge_commit: Input is null; give the key a value",
+            "galaxy_change[0].repo: Input is null; give the key a value",
+        ],
+    ),
+    ("a null kind", _compat(kind=None), ["kind: Input is null; give the key a value"]),
+    ("a null kind of an entry", _compat(upstream=_upstream(kind=None)), ["upstream[0].kind: Input is null; leave the key out"]),
+    ("a null kind of an op", _compat(ops=[{"kind": None, **_COMMAND_OP}]), ["ops[0].kind: Input is null; leave the key out"]),
+)  # fmt: skip
+
+
 def lint_patch(data):
     """checker.lint_patch on data, with a key where the collection's lint takes one (the private collection's)."""
     if "key" in inspect.signature(checker.lint_patch).parameters:
@@ -444,6 +472,11 @@ class SharedCasesTest(unittest.TestCase):
         for name, data, want in POLICY_CASES:
             with self.subTest(name):
                 self.assertIn(want, lint_patch(data))
+
+    def test_nulls_are_galaxys_lines_alone(self):
+        for name, data, want in NULL_CASES:
+            with self.subTest(name):
+                self.assertEqual(lint_patch(data), want)
 
     def test_key_reasons(self):
         for path, why in KEY_CASES:
