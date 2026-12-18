@@ -64,7 +64,7 @@ make lint
 <a id="write-a-check"></a>
 ## Write a check (security files, forthcoming)
 
-A security file will also carry [`checks`](docs/format.md#checks): what must be absent from, or present in, the tool Galaxy loads, so Galaxy can tell whether the hole is closed whichever collection, edit or upstream fix closed it. This collection holds no security files yet, and only the open pull request galaxyproject/galaxy#25233 runs checks so far (a tool whose check fails reads `exposed`, and still loads); this is how a check will be written.
+A security file will also carry [`checks`](docs/format.md#checks): what must be absent from, or present in, the tool Galaxy loads, so Galaxy can tell whether the hole is closed whichever collection, edit or upstream fix closed it. This collection holds no security files yet, and only galaxyproject/galaxy#25233, merged into release_25.1 and not yet in a release, runs checks so far (a tool whose check fails reads `exposed`, and still loads); this is how a check will be written.
 
 **Which type.** Write one check per independent hole the ops close.
 
@@ -106,9 +106,9 @@ Both types:
 
 ## Galaxy versions that read these files
 
-Galaxy accepts `provenance` and the upstream keys `dropped`, `variant` and `merge_state` from the open pull request [galaxyproject/galaxy#25233](https://github.com/galaxyproject/galaxy/pull/25233) (against release_25.1; its commit 2d3048884b7 adds them to Galaxy's patch file model), and Galaxy's later branches get them by merging forward. It isn't in a Galaxy release yet. An older Galaxy with tool patch support refuses a file with them as having unknown keys.
+Galaxy accepts `provenance` and the upstream keys `dropped`, `variant` and `merge_state` from the pull request [galaxyproject/galaxy#25233](https://github.com/galaxyproject/galaxy/pull/25233) (merged into release_25.1 at 717d232283b; its commit 2d3048884b7 adds them to Galaxy's patch file model), and Galaxy's later branches get them by merging forward. It isn't in a Galaxy release yet. An older Galaxy with tool patch support refuses a file with them as having unknown keys.
 
-#25233 runs [`checks`](docs/format.md#checks) (at its head 6346d2327bb): both types, `within`, an optional `pattern` on both, the negate rule (on `present` checks only), checks gathered from every collection's file, and the state `exposed`, as a report only (the tool still loads). No file with `checks` goes into `main` until #25233 is merged and the maintainers say so.
+#25233 runs [`checks`](docs/format.md#checks) (merged into release_25.1 at 717d232283b; not yet in a release): both types, `within`, an optional `pattern` on both, the negate rule (on `present` checks only), checks gathered from every collection's file, and the state `exposed`, as a report only (the tool still loads). No file with `checks` goes into `main` until the maintainers say so.
 
 The tooling vendors Galaxy's patch package from #25233 and the tooling API branch on it ([`tools/_vendor/VENDORED.md`](tools/_vendor/VENDORED.md)). At the vendored commit, Galaxy refuses a later unit of a file that undoes an earlier one (`undoes_earlier_unit`: an op of the earlier unit no longer reads as applied; what its selector matches may change), and its parameter-model comparison leaves out `help` and `label` ([How a file is evaluated](docs/format.md#how-a-file-is-evaluated)); `make lint-deep` reads files the same way. It reads values with their YAML type and refuses a field or list entry written as null: leave an optional key or an entry out, and give a required key a value (a null in an `upstream` or `galaxy_change` entry makes the file invalid; the entry isn't dropped). `make lint` reports Galaxy's own validation of each file, with Galaxy's messages and locations, at the field a problem is about (`ops[0].replace_text.path: invalid selector 'command['`), and what Galaxy ignores or drops (`ignored by Galaxy: ...`); the rules it adds are this collection's own ([Lint](docs/format.md#lint) lists them).
 
