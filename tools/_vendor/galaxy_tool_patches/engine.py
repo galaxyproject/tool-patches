@@ -151,11 +151,20 @@ def _classify_add_element(root: etree._Element, body: AddElement) -> Classificat
 
 
 def _classify_remove_element(root: etree._Element, body: RemoveElement) -> Classification:
-    if any(c is root for c in find(root, body.path)):
+    """POST only when ``path`` selects nothing; PRE when ``occurrences`` of what it selects equal ``old``.
+
+    Any other selection is NEITHER: the tool root, or elements fewer or more of which than ``occurrences`` equal
+    ``old``, such as an edited copy of the element (``<add value=";" preset="x"/>`` for ``<add value=";"/>``). So
+    ``path`` must select only the elements to remove: one that also selects another element classifies as PRE, but
+    once applied it still selects that element, so the op is not idempotent and its unit mismatches. A path that
+    selects nothing reads as removed, even when it never matched the tool.
+    """
+    candidates = find(root, body.path)
+    if any(c is root for c in candidates):
         return NEITHER
-    olds = _canon_matches(root, body.path, body.old)
-    if not olds:
+    if not candidates:
         return POST
+    olds = _canon_matches(root, body.path, body.old)
     return PRE if len(olds) == body.occurrences else NEITHER
 
 
@@ -377,7 +386,8 @@ class MismatchReason(_StrEnum):
     OP_DOES_NOT_APPLY = "op_does_not_apply"
     # an op no longer applies once the unit's earlier ops have
     NO_LONGER_APPLIES = "no_longer_applies"
-    # once the unit applied, an op doesn't read as applied
+    # once the unit applied, an op doesn't read as applied (such as a remove_element op whose path still selects an
+    # element it didn't remove)
     NOT_IDEMPOTENT = "not_idempotent"
     # once the unit applied, an op's selector matches another number of elements than it should
     SELECTOR_COUNT_CHANGED = "selector_count_changed"
@@ -386,7 +396,8 @@ class MismatchReason(_StrEnum):
     # the installed script the file's script_sha256 names can't be confirmed (every unit of the file mismatches)
     SCRIPT_GUARD = "script_guard"
     # once the unit applied, an op of an earlier unit of the file no longer reads as applied (its change was taken
-    # out or altered, or its new text was copied elsewhere); what the earlier op's selector matches may change
+    # out or altered, or its new text was copied elsewhere); what the earlier op's selector matches may change, but
+    # an earlier remove_element op reads as applied only while its path selects nothing
     UNDOES_EARLIER_UNIT = "undoes_earlier_unit"
 
 
@@ -483,7 +494,8 @@ def _undone(root: etree._Element, earlier: Sequence[EarlierUnit]) -> Iterator[Tu
     each must still classify as POST.
 
     How many elements an earlier op's selector matches may change: a later unit may add or remove elements the
-    selector also matches, as long as the earlier op still reads as applied.
+    selector also matches, as long as the earlier op still reads as applied. A remove_element op reads as applied
+    only while its path selects nothing, so a later unit may not add an element its path selects.
     """
     for unit in earlier:
         classes: Optional[Tuple[Classification, ...]] = None
@@ -543,10 +555,11 @@ def evaluate_unit(
     """Evaluate one atomic unit of ops; the input tree is never mutated.
 
     ``earlier`` are the file's units whose change ``tree`` holds; a unit mismatches when, once applied, one of their
-    ops no longer classifies as POST. How many elements their selectors match may change. Only then are the unit's ops
-    applied once more, one at a time, to find the op that undid each earlier op (``UnitMismatch.op_index``). An
-    earlier op that reads as applied neither on ``tree`` nor after any of the unit's ops, which ``earlier`` shouldn't
-    hold, mismatches with ``op_index`` None.
+    ops no longer classifies as POST. How many elements their selectors match may change, but a remove_element op
+    reads as applied only while its path selects nothing. Only then are the unit's ops applied once more, one at a
+    time, to find the op that undid each earlier op (``UnitMismatch.op_index``). An earlier op that reads as applied
+    neither on ``tree`` nor after any of the unit's ops, which ``earlier`` shouldn't hold, mismatches with ``op_index``
+    None.
 
     The rules are checked in turn, and the first one broken decides the unit (its ``detail`` and ``mismatch``). With
     ``every_rule``, the rest are checked too and ``mismatches`` lists every rule broken: each op that isn't
@@ -586,6 +599,8 @@ def evaluate_unit(
         before = selector_counts(root, bodies)
         after = selector_counts(work_root, bodies)
         for i, body in enumerate(bodies):
+            # an idempotent removal selects nothing after, so this catches a path that also selected elements
+            # inside the removed ones
             expected = before[i] - body.occurrences if isinstance(body, RemoveElement) else before[i]
             if after[i] != expected:
                 count = UnitMismatch(
