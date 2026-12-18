@@ -1,8 +1,8 @@
 """How patch files are written as YAML, and the layout lint checks (docs/format.md#reading-multi-line-values).
 
 - Top-level keys follow spec.TOP_LEVEL_ORDER; keys it doesn't name come after, in their order. The keys of each
-  upstream entry follow spec.UPSTREAM_ORDER, provenance's spec.PROVENANCE_ORDER, and each authored_against entry's
-  spec.AUTHORED_ORDER, likewise.
+  upstream entry follow spec.UPSTREAM_ORDER, each check's body spec.CHECK_ORDER, provenance's spec.PROVENANCE_ORDER,
+  and each authored_against entry's spec.AUTHORED_ORDER, likewise.
 - A multi-line string is a literal block (`|`, `|-`, `|+`, with an indentation indicator such as `|2-` when the value
   starts with a space or a line break) whenever a block holds it exactly.
 - A multi-line string a block can't hold (a line with trailing spaces or tabs, a tab, a carriage return, another
@@ -98,13 +98,23 @@ def _each_in_order(items, order):
     return [_in_order(x, order) for x in items] if isinstance(items, list) else items
 
 
+def _bodies_in_order(items, order):
+    """A list of single-key mappings (type: body), such as checks, with each body's keys in order."""
+    if not isinstance(items, list):
+        return items
+    return [{k: _in_order(v, order) for k, v in x.items()} if isinstance(x, dict) else x for x in items]
+
+
 def ordered(data):
-    """data with its keys in the orders of spec: top-level keys, upstream entries, provenance and its entries."""
+    """data with its keys in the orders of spec: top-level keys, upstream entries, check bodies, provenance and its
+    entries."""
     data = _in_order(data, spec.TOP_LEVEL_ORDER)
     if not isinstance(data, dict):
         return data
     if "upstream" in data:
         data["upstream"] = _each_in_order(data["upstream"], spec.UPSTREAM_ORDER)
+    if "checks" in data:
+        data["checks"] = _bodies_in_order(data["checks"], spec.CHECK_ORDER)
     if "provenance" in data:
         prov = _in_order(data["provenance"], spec.PROVENANCE_ORDER)
         if isinstance(prov, dict) and "authored_against" in prov:
@@ -127,9 +137,17 @@ def scalar_nodes(node, path=()):
             yield from scalar_nodes(v, (*path, k.value))
     elif isinstance(node, yaml.SequenceNode):
         for i, v in enumerate(node.value):
-            yield from scalar_nodes(v, (*path, str(i)))
+            yield from scalar_nodes(v, (*path, i))
     elif isinstance(node, yaml.ScalarNode):
         yield path, node
+
+
+def where(path):
+    """A value's place in the file as Galaxy writes locations: ops[0].replace_text.new."""
+    out = ""
+    for part in path:
+        out += f"[{part}]" if isinstance(part, int) else (f".{part}" if out else str(part))
+    return out
 
 
 def _order_problems(node, order, what):
@@ -149,20 +167,25 @@ def layout_problems(text):
     for k, v in node.value:
         if k.value == "upstream" and isinstance(v, yaml.SequenceNode):
             for j, entry in enumerate(v.value):
-                errs += _order_problems(entry, spec.UPSTREAM_ORDER, f"upstream {j}: keys")
+                errs += _order_problems(entry, spec.UPSTREAM_ORDER, f"upstream[{j}]: keys")
+        if k.value == "checks" and isinstance(v, yaml.SequenceNode):
+            for j, entry in enumerate(v.value):
+                for ck, body in entry.value if isinstance(entry, yaml.MappingNode) else ():
+                    errs += _order_problems(body, spec.CHECK_ORDER, f"checks[{j}].{ck.value}: keys")
         if k.value == "provenance" and isinstance(v, yaml.MappingNode):
             errs += _order_problems(v, spec.PROVENANCE_ORDER, "provenance: keys")
             for pk, pv in v.value:
                 if pk.value == "authored_against" and isinstance(pv, yaml.SequenceNode):
                     for j, entry in enumerate(pv.value):
-                        errs += _order_problems(entry, spec.AUTHORED_ORDER, f"provenance.authored_against {j}: keys")
+                        errs += _order_problems(entry, spec.AUTHORED_ORDER, f"provenance.authored_against[{j}]: keys")
     for path, n in scalar_nodes(node):
         if n.tag != STR_TAG or "\n" not in n.value:
             continue
-        where = ".".join(path)
         if multi_line_style(n.value) == "|":
             if n.style != "|":
-                errs.append(f"{where}: a multi-line value must be a literal block (|)")
+                errs.append(f"{where(path)}: a multi-line value must be a literal block (|)")
         elif n.style != '"' or n.end_mark.line - n.start_mark.line != n.value[:-1].count("\n"):
-            errs.append(f"{where}: a multi-line value a block can't hold must be double-quoted, one line per line")
+            errs.append(
+                f"{where(path)}: a multi-line value a block can't hold must be double-quoted, one line per line"
+            )
     return errs
