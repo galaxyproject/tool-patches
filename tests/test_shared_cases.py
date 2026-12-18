@@ -10,7 +10,8 @@ lint reports for Galaxy's verdict on a file's bytes (checker.format_problems of 
 at their locations, and what it ignores or drops but param_model, which both collections carry), and the lines of the
 rules both collections add to Galaxy's format, which they word alike (POLICY_CASES), and that none of those rules adds a
 line beside Galaxy's for a null (NULL_CASES). Last, deep lint's rule for remove_element ops (removal_problems) on a
-content a file was written for, beside Galaxy's reading of the unit judged there (REMOVAL_CASES).
+content a file was written for, beside Galaxy's reading of the unit judged there, its mismatch detail included
+(REMOVAL_CASES).
 """
 
 import copy
@@ -190,31 +191,64 @@ _REMOVAL_LINE = "ops[1].remove_element.path: " + checker.REMOVAL_PATH + ": {}"
 _NOTHING = "it selects nothing (Galaxy reads that as already applied)"
 _EXACT = "inputs/param/validator[@type='regex']"
 _MISSPELT = "inputs/param/valdator[@type='regex']"
+# Galaxy's detail for a removal that isn't idempotent: its op numbered in the unit (the compat unit's op 0 is the file's
+# op 1), with what its path still selects once applied
+_STILL_SELECTS_ONE = "op 0 is not idempotent: its path still selects 1 element(s) once applied"
 
-# (name, file, the content's kind, Galaxy's reading of the unit judged (state, mismatch reason), the lines of deep
-# lint's rule for remove_element ops, checker.removal_problems): each file evaluated on REMOVAL_TOOL as a content it
-# was written for, with that kind
+# (name, file, the content's kind, Galaxy's reading of the unit judged (state, mismatch reason, mismatch detail), the
+# lines of deep lint's rule for remove_element ops, checker.removal_problems): each file evaluated on REMOVAL_TOOL as a
+# content it was written for, with that kind
 REMOVAL_CASES: tuple = (
-    ("a path that selects only old", removal(_EXACT), "compat", ("applied", None), []),
-    ("a misspelt path", removal(_MISSPELT), "compat", ("already_applied", None), [_REMOVAL_LINE.format(_NOTHING)]),
+    ("a path that selects only old", removal(_EXACT), "compat", ("applied", None, None), []),
+    (
+        "a misspelt path",
+        removal(_MISSPELT),
+        "compat",
+        ("already_applied", None, None),
+        [_REMOVAL_LINE.format(_NOTHING)],
+    ),
     (
         "a broad path that also selects a sibling",
         removal("inputs/param/validator"),
         "compat",
-        ("mismatch", "not_idempotent"),
+        ("mismatch", "not_idempotent", _STILL_SELECTS_ONE),
         [_REMOVAL_LINE.format("occurrences is 1 but it selects 2")],
+    ),
+    # validator[1] selects exactly old on the content, so the rule has nothing to say; once old is gone it selects the
+    # validator that followed, and Galaxy refuses the unit (deep lint reports that mismatch)
+    (
+        "a positional path with another validator following old",
+        removal("inputs/param/validator[1]"),
+        "compat",
+        ("mismatch", "not_idempotent", _STILL_SELECTS_ONE),
+        [],
     ),
     (
         "a drifted target: the content's element has an attribute old lacks",
         removal(_EXACT, old='<validator type="regex">[a-z]+</validator>'),
         "compat",
-        ("mismatch", "op_does_not_apply"),
+        ("mismatch", "op_does_not_apply", "op 0: neither"),
         [_REMOVAL_LINE.format("an element it selects differs from old")],
     ),
     # Galaxy reads the whole file as applied: the security unit applies, the compat unit reads as already applied
-    ("a misspelt path, the whole file", removal(_MISSPELT), None, ("applied", None), [_REMOVAL_LINE.format(_NOTHING)]),
-    ("a misspelt path, the security unit", removal(_MISSPELT), "security", ("applied", None), []),
+    (
+        "a misspelt path, the whole file",
+        removal(_MISSPELT),
+        None,
+        ("applied", None, None),
+        [_REMOVAL_LINE.format(_NOTHING)],
+    ),
+    ("a misspelt path, the security unit", removal(_MISSPELT), "security", ("applied", None, None), []),
 )
+
+
+def galaxy_detail(data, tool, kind):
+    """Galaxy's mismatch detail (UnitResult.detail) for the unit a content of kind is judged by: that kind's unit, or
+    without kind the first of the file's units that has one; None when there is none."""
+    evaluation = galaxy_patches.evaluate_ops(galaxy_patches.PatchFile.model_validate(data).ops, tool.getroottree())
+    details = [u.result.detail for u in evaluation.units if u.result is not None and kind in (None, u.kind)]
+    return next((d for d in details if d), None)
+
 
 # (path, why_not_a_key's words for Galaxy's reason); the lost-and-found reason is each collection's own
 KEY_CASES = (
@@ -537,7 +571,8 @@ class SharedCasesTest(unittest.TestCase):
             with self.subTest(name):
                 r = checker.evaluate_file(data, tool)
                 unit = r if kind is None else r["kinds"][kind]
-                self.assertEqual((unit["state"], (unit.get("mismatch") or {}).get("reason")), galaxy)
+                reading = (unit["state"], (unit.get("mismatch") or {}).get("reason"), galaxy_detail(data, tool, kind))
+                self.assertEqual(reading, galaxy)
                 self.assertEqual(checker.removal_problems(data, tool, kind), want)
 
     def test_key_reasons(self):
