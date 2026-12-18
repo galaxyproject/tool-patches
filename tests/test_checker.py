@@ -143,26 +143,26 @@ class StaticLintTest(unittest.TestCase):
         self.assertEqual(
             checker.lint_patch(patch(param_model="same")), ["param_model: param_model may only be 'unknown'"]
         )
-        # a compat op touching requirements: Galaxy wants changes_requirements: true, which this collection doesn't take
+        # a compat op touching dependencies: Galaxy wants changes_dependencies: true, which this collection doesn't take
         op = {"replace_text": {"path": ".//requirements/requirement", "old": "1.0", "new": "1.1", "occurrences": 1}}
         self.assertEqual(
             checker.lint_patch(patch(ops=[op])),
             [
                 "changes_dependencies: changes_dependencies must be True for these ops",
-                "ops[0]: compat ops can't touch requirements, requirement or container elements, in a selector or a"
-                " fragment (this collection takes no changes_requirements)",
+                "ops[0]: compat ops can't touch dependencies (requirement or container elements), in a selector or"
+                " a fragment (this collection takes no changes_dependencies)",
             ],
         )
         self.assertEqual(
             checker.lint_patch(patch(ops=[op], changes_dependencies=True)),
             [
                 "changes_dependencies: changes_dependencies isn't used in this collection",
-                "ops[0]: compat ops can't touch requirements, requirement or container elements, in a selector or a"
-                " fragment (this collection takes no changes_requirements)",
+                "ops[0]: compat ops can't touch dependencies (requirement or container elements), in a selector or"
+                " a fragment (this collection takes no changes_dependencies)",
             ],
         )
-        # only those three tags count (op_touches_requirements' docstring): neither Galaxy nor this rule reads an op on
-        # another child of requirements, such as resource or credentials, as touching requirements
+        # resource and credentials aren't dependencies (op_touches_dependencies' docstring): neither Galaxy nor this
+        # rule reads an op on those children of requirements as touching dependencies
         op = {"replace_text": {"path": "requirements/resource", "old": "1", "new": "2", "occurrences": 1}}
         self.assertFalse(galaxy_patches.op_touches_dependencies(galaxy_patches.model.PatchOp.model_validate(op).body))
         self.assertClean(patch(ops=[op]))
@@ -1406,7 +1406,7 @@ class EvaluateFileTest(unittest.TestCase):
 
     def test_applied(self):
         r, problem = self.evaluate(patch(ops=[V_OP, self.PRINTF_OP]))
-        self.assertEqual((r["state"], r["param_model"], r["touches_requirements"]), ("applied", "same", False))
+        self.assertEqual((r["state"], r["param_model"], r["touches_dependencies"]), ("applied", "same", False))
         self.assertNotIn("mismatch", r)
         self.assertIsNone(problem)
 
@@ -1566,7 +1566,7 @@ class CheckCommandTest(unittest.TestCase):
     def test_json_fields(self):
         code, out, _, _ = self.run_cli("check", patch())
         self.assertEqual(code, 0)
-        self.assertEqual(list(out), ["state", "kinds", "touches_requirements", "param_model", "expanded_sha256"])
+        self.assertEqual(list(out), ["state", "kinds", "touches_dependencies", "param_model", "expanded_sha256"])
         self.assertEqual(out["kinds"], {"compat": {"state": "applied", "ops": [0], "op_states": ["pre"]}})
 
     def test_op_states_show_every_op_that_doesnt_apply(self):
@@ -2057,7 +2057,7 @@ class DeepLintTest(unittest.TestCase):
                     "expected": "applied",
                     "found": "applied",
                     "param_model": "same",
-                    "touches_requirements": False,
+                    "touches_dependencies": False,
                 },
                 {
                     "role": "example/tools#7",

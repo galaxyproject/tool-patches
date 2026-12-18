@@ -1,16 +1,17 @@
 """What lint keeps of its own patch engine. Galaxy's package (tools/galaxy_patches.py) classifies, applies and
 evaluates ops and evaluates checks (tools/checker.py: evaluate_file, check_outcome).
 
-Left here: deep lint's requirement rule, which reads the tree (touches_requirements), and how deep-lint messages show an
+Left here: deep lint's dependency rule, which reads the tree (touches_dependencies), and how deep-lint messages show an
 element (start_tag, show_hit). Galaxy's validation reads the raw ops and checks (tools/checker.py: lint_patch).
 """
 
 import galaxy_patches as G
 
 
-def touches_requirements(root, body):
-    """True when an op (an op body of Galaxy's model) reaches into requirements on root: an element its selector
-    matches, or an ancestor of one, is a requirement element, or one of its fragments holds one."""
+def touches_dependencies(root, body):
+    """True when an op (an op body of Galaxy's model) reaches into dependencies on root: an element its selector
+    matches, or an ancestor of one, is a requirements, requirement or container element (Galaxy's DEPENDENCY_TAGS), or
+    one of its fragments holds one."""
     tags = G.xmlutil.DEPENDENCY_TAGS
     if any(a.tag in tags for e in G.xmlutil.find(root, body.selector) for a in [e, *e.iterancestors()]):
         return True

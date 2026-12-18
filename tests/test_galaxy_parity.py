@@ -16,7 +16,7 @@ inputs and reports every difference, in four categories:
   tooling's, and the tree loaded with every unit applied; each undoes_earlier_unit mismatch of every unit (undo:
   Galaxy's UnitMismatch fields, the undoing and the earlier op numbered in the file by plain index arithmetic, against
   lint's JSON; tests/test_shared_cases.py's mixed files make sure there are some); and each op's reach into
-  requirements, lint's rule (which reads the tree) against Galaxy's (the op);
+  dependencies, lint's rule (which reads the tree) against Galaxy's (the op);
 - checks: each check on each content the tests evaluate it on (checker.check_outcome), and each file's checks on the
   content it was written for and on the tree loaded from it, Galaxy's check_passes against the tooling's;
 - selectors: each selector of the files the tests and the repository lint, and a fuzz set, Galaxy's selector_problems
@@ -35,7 +35,7 @@ Since evaluation moved onto Galaxy's package (evaluate_patch_file, evaluate_chec
 validation (validate_patch_data, whose selector rules are selector_problems), the categories in WIRING test wiring only:
 which unit, on which tree, needed_from gating, the units chained, a file's op numbers, file_unit's reading, which key,
 Galaxy's problems reported at their locations; both sides run Galaxy's code, and the printed report marks them. format:
-verdict (every lint line is Galaxy's or a POLICY rule's), ops: touches requirements (lint's tree rule against Galaxy's
+verdict (every lint line is Galaxy's or a POLICY rule's), ops: touches dependencies (lint's tree rule against Galaxy's
 static one) and the digest are still independent. That a change to evaluation leaves the corpus results
 alone is shown by the deep report diff instead, a Finish step of such a change: run `checker.py lint --deep --report
 AFTER.json` (with the clones make lint-deep uses) and compare it, file by file and evaluation by evaluation, with the
@@ -141,9 +141,9 @@ POLICY = {
     r"param_model: param_model may only be '…'": (
         "param_model is this collection's deep-lint switch, which Galaxy doesn't know"
     ),
-    r"ops\[N\]: compat ops can't touch requirements, requirement or container elements, in a selector or a fragment"
-    r" \(this collection takes no changes_requirements\)": (
-        _COMPAT_ONLY + ", which leave requirements alone (Galaxy's own line asks for changes_requirements, a key this"
+    r"ops\[N\]: compat ops can't touch dependencies \(requirement or container elements\), in a selector or a"
+    r" fragment \(this collection takes no changes_dependencies\)": (
+        _COMPAT_ONLY + ", which leave dependencies alone (Galaxy's own line asks for changes_dependencies, a key this"
         " collection doesn't take)"
     ),
     r"ops\[N\]: add_element's position is written out \(first, last, before:<path> or after:<path>\)": (
@@ -642,10 +642,10 @@ def compare_ops(report, corpus):
         # lint reads the tree (matched elements and their ancestors, and the fragments); Galaxy the op alone
         for unit_kind, _, tree, _, bodies, _ in unit:
             for i, body in enumerate(bodies):
-                a = _classify(engine.touches_requirements, tree.getroot(), body)
+                a = _classify(engine.touches_dependencies, tree.getroot(), body)
                 b = _classify(lambda _, body: G.op_touches_dependencies(body), tree.getroot(), body)
                 sig = None if a == b else f"{type(body).__name__}: lint {a} / galaxy {b}"
-                report.compare("ops: touches requirements", f"{item} {unit_kind} op {i}", sig, what)
+                report.compare("ops: touches dependencies", f"{item} {unit_kind} op {i}", sig, what)
         patched = r.get("_patched")
         if patched is not None and result is not None and result.tree is not None:
             same = _canon(patched) == _canon(result.tree.getroot())
@@ -885,7 +885,7 @@ CATEGORIES = (
     "selectors: fuzz",
     "ops: state",
     "ops: units",
-    "ops: touches requirements",
+    "ops: touches dependencies",
     "ops: patched tree",
     "ops: loaded tree",
     "ops: undo",

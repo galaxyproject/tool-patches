@@ -133,7 +133,7 @@ def unit_op_states(result, n):
 def galaxy_units(data, root, galaxy_series=None, tool_dir=None):
     """The file's units as Galaxy evaluates them on root (evaluate_patch_file, with every rule): python2to3, security,
     then compat ops, each unit on the tree the ones before it leave and refused when it undoes one of them, under
-    Galaxy's default site policy, which demotes no unit (it takes every reproducibility level and requirement changes).
+    Galaxy's default site policy, which demotes no unit (it takes every reproducibility level and dependency changes).
     root itself is never changed."""
     patch = galaxy_patch(data)
     evaluation = G.evaluate_patch_file(
@@ -329,7 +329,7 @@ def evaluate_file(data, root, tool_path=None, galaxy_series=None, with_model=Tru
     """Evaluate a patch file on an expanded tool root with Galaxy's engine, for the unit file_unit gives (the whole
     file without kind): its state (applied, already_applied, mismatch or skipped) and, for a mismatch, why (Galaxy's
     UnitMismatch, its op numbered in the file: mismatch_entry); each unit's state, ops and mismatch (kinds); whether an
-    op reaches into requirements; and, with with_model where the unit applied, how it changes the parameter model, same
+    op reaches into dependencies; and, with with_model where the unit applied, how it changes the parameter model, same
     or unknown (Galaxy's UnitResult.parameter_model; Galaxy's unit doesn't apply when it changes). Galaxy's applied is
     idempotent, with every selector matching as many elements after as before and every earlier unit's ops left in
     place: each is a mismatch reason."""
@@ -342,7 +342,7 @@ def evaluate_file(data, root, tool_path=None, galaxy_series=None, with_model=Tru
     res["kinds"] = {u.kind: unit_entry(u) for u in units}
     patched = unit.patched
     tree = unit.root if patched is None else patched
-    res["touches_requirements"] = any(engine.touches_requirements(tree, body) for body in unit.bodies)
+    res["touches_dependencies"] = any(engine.touches_dependencies(tree, body) for body in unit.bodies)
     if patched is not None:
         if with_model and unit.param_model is not None:
             res["param_model"] = unit.param_model
@@ -690,7 +690,7 @@ def unindexed_sanitizer(target):
 
 def _policy_ops(data):
     """This collection's rules for ops, on top of Galaxy's: compat only, add_element's position written out, and no
-    op touching requirements (Galaxy's rule, read on each op its model takes, is changes_requirements: true, a key this
+    op touching dependencies (Galaxy's rule, read on each op its model takes, is changes_dependencies: true, a key this
     collection doesn't take; this line says what to change instead)."""
     errs = []
     ops = data.get("ops")
@@ -707,8 +707,8 @@ def _policy_ops(data):
             continue  # Galaxy's lines say why
         if G.op_touches_dependencies(body):
             errs.append(
-                f"ops[{i}]: compat ops can't touch requirements, requirement or container elements, in a selector or a"
-                " fragment (this collection takes no changes_requirements)"
+                f"ops[{i}]: compat ops can't touch dependencies (requirement or container elements), in a selector or"
+                " a fragment (this collection takes no changes_dependencies)"
             )
     return errs
 
@@ -741,7 +741,7 @@ def _policy_checks(data, patch):
 # loaded a file (PatchFile._check_ops_fields in lib/galaxy/tool_util/patches/model.py) until its lenient loading on
 # galaxyproject/galaxy#25233 (af8296f0c45) dropped it. Lint carries it now, ported as Galaxy wrote it: propose_level,
 # _op_tags and selector_tag from model.py and xmlutil.py, on Galaxy's model of the file (its ops, op bodies and
-# policy_ops), fragment parser and requirement rule (galaxy_patches.xmlutil). The proposal never is identical, so every
+# policy_ops), fragment parser and dependency rule (galaxy_patches.xmlutil). The proposal never is identical, so every
 # compat file here needs a reason.
 _GALAXY_STRUCTURAL_TAGS = frozenset({"tool", "inputs", "section", "conditional", "when", "repeat"})
 _GALAXY_VALIDATOR_TAGS = frozenset({"validator", "param"})
@@ -930,8 +930,8 @@ def _check_applied(where, r, model=True):
         return f"{where}: {rule}"
     if r["state"] != G.engine.APPLIED:
         return f"{where}: {r['state']}, expected applied"
-    if r["touches_requirements"]:
-        return f"{where}: an op reaches into requirements"
+    if r["touches_dependencies"]:
+        return f"{where}: an op reaches into dependencies"
     if model and r.get("param_model", "same") != "same":
         return f"{where}: parameter model {r['param_model']} after patching"
     return None
@@ -1082,7 +1082,7 @@ def _check_message(where, data, i, rule, shown):
 def _evaluation(role, contents, repo, commit, path, expected, r, kind=None):
     """One deep-lint evaluation as lint --report records it: which content, the state expected and found there (the
     state of the unit file_unit judges), why a mismatch is one (mismatch_entry), and on applied content the parameter
-    model (on a content the file was authored against) and whether an op reaches into requirements."""
+    model (on a content the file was authored against) and whether an op reaches into dependencies."""
     out = {
         "role": role,
         "repo": repo,
@@ -1096,7 +1096,7 @@ def _evaluation(role, contents, repo, commit, path, expected, r, kind=None):
     if "mismatch" in r:
         out["mismatch"] = r["mismatch"]
     if r["state"] == G.engine.APPLIED:
-        out.update({k: r[k] for k in ("param_model", "touches_requirements") if k in r})
+        out.update({k: r[k] for k in ("param_model", "touches_dependencies") if k in r})
     return out
 
 
@@ -1266,9 +1266,9 @@ def main(argv=None):
 
 def check_report(res, sha256):
     """check's JSON from evaluate_file's result: state and mismatch, the whole file's (file_unit); each unit's state,
-    the ops it evaluated (file indexes) and its mismatch (kinds); whether an op reaches into requirements; the parameter
+    the ops it evaluated (file indexes) and its mismatch (kinds); whether an op reaches into dependencies; the parameter
     model once a unit applied; and the tool's expanded_sha256."""
-    out = {k: res[k] for k in ("state", "mismatch", "kinds", "touches_requirements", "param_model") if k in res}
+    out = {k: res[k] for k in ("state", "mismatch", "kinds", "touches_dependencies", "param_model") if k in res}
     out["expanded_sha256"] = sha256
     return out
 

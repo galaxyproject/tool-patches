@@ -303,6 +303,13 @@ FORMAT_CASES: tuple = (
         ],
     ),
     (
+        # Galaxy renamed the key to changes_dependencies; the old one is a key it doesn't know
+        "the old changes_requirements key",
+        _SECURITY + b"changes_requirements: true\n" + _OP,
+        False,
+        ["ignored by Galaxy: changes_requirements"],
+    ),
+    (
         "a script guard that isn't a plain key",
         _SECURITY + b'"script_sha\\x32\\x356": {path: s.py, sha256: "' + _SHA + b'"}\n' + _OP,
         False,
