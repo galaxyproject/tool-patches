@@ -48,7 +48,7 @@ make lint
    - The `#` header is optional prose for the reader; no tool takes anything from it. Every fact a tool needs is a field ([Header](docs/format.md#header)).
    - Anchor on the expanded tool: macros are already expanded when ops run. Keep `old` short but unique, and count `occurrences` exactly.
    - `upstream` lists the tool's own upstream PR that made the same fix on a later version, if there is one. When that PR took another approach, its merge doesn't read `already_applied`: add `merge_state: applied` or `merge_state: mismatch` to the entry, whichever it reads. When the patch takes only part of the PR, add `subset: true` with `dropped` (what it leaves out, and why) or `variant` (how its fix differs from upstream's), or both ([upstream](docs/format.md#upstream)).
-   - A compat patch must not change job outputs, and must not touch requirements or the tool's id, version or profile. If the only fix changes outputs, it doesn't belong here.
+   - A compat patch must not change job outputs, and must not touch the tool's dependencies (packages and containers) or its id, version or profile. If the only fix changes outputs, it doesn't belong here.
 4. **Check the gate and the anchors** on the tool XML (with its macro files beside it, as in the repository):
 
    ```sh
@@ -148,4 +148,4 @@ Leave `index.html` alone for a new page. Change it only to change the site as a 
 - When you change `tools/`, run `make test` as well as `make lint`; a new lint rule gets a test in `tests/`. A rule about the format itself belongs in Galaxy (`tools/galaxy_patches.py`); lint adds only this collection's own rules, and `make parity` checks that every other message lint reports is Galaxy's.
 - Write files exactly in the layout lint checks (field order, multi-line values as in [docs/format.md](docs/format.md#reading-multi-line-values)); `make lint` reports any difference.
 - Don't run code from the tool repositories you read; deep lint extracts them with `git archive` and only parses them.
-- Stop and ask when the fix would change outputs, touch requirements, or needs a kind other than `compat`.
+- Stop and ask when the fix would change outputs, touch dependencies, or needs a kind other than `compat`.
