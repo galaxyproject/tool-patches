@@ -387,7 +387,8 @@ class MismatchReason(_StrEnum):
     # an op no longer applies once the unit's earlier ops have
     NO_LONGER_APPLIES = "no_longer_applies"
     # once the unit applied, an op doesn't read as applied (such as a remove_element op whose path still selects an
-    # element it didn't remove)
+    # element it didn't remove: a broad path, or a positional one that selects the next sibling); a remove_element
+    # op's detail also says how many elements its path still selects
     NOT_IDEMPOTENT = "not_idempotent"
     # once the unit applied, an op's selector matches another number of elements than it should
     SELECTOR_COUNT_CHANGED = "selector_count_changed"
@@ -403,7 +404,9 @@ class MismatchReason(_StrEnum):
 
 @dataclass(frozen=True)
 class UnitMismatch:
-    """Why a unit is a mismatch, as data: :class:`UnitResult` ``detail`` says the same in words.
+    """Why a unit is a mismatch, as data: :class:`UnitResult` ``detail`` says the same in words. For a not_idempotent
+    remove_element op, ``detail`` also says how many elements its path still selects once the unit applied; no field
+    here holds that count.
 
     ``op_index`` only ever names an op of the unit that mismatched, so ``UnitEvaluation.ops[op_index]`` is that op's
     index in the file's ops. undoes_earlier_unit is also about an op of another unit: ``earlier_unit`` and
@@ -549,6 +552,19 @@ def _undone_text(mismatch: UnitMismatch) -> str:
     )
 
 
+def _not_idempotent_detail(root: etree._Element, i: int, body: OpBody) -> str:
+    """The detail for op ``i`` not classifying as POST on ``root``, the tree its unit was applied to.
+
+    A remove_element op reads as applied only while its path selects nothing, so here its path still selects at least
+    one element and the detail says how many: a path broader than the elements it removes, a positional one that
+    selects their next sibling once they are gone, or one selecting an element a later op of the unit adds.
+    """
+    detail = f"op {i} is not idempotent"
+    if isinstance(body, RemoveElement):
+        return f"{detail}: its path still selects {len(find(root, body.path))} element(s) once applied"
+    return detail
+
+
 def evaluate_unit(
     tree: ElementTree, bodies: Sequence[OpBody], earlier: Sequence[EarlierUnit] = (), *, every_rule: bool = False
 ) -> UnitResult:
@@ -592,7 +608,9 @@ def evaluate_unit(
 
     for i, body in enumerate(bodies):
         if classify(work_root, body) != POST:
-            broken.append((f"op {i} is not idempotent", UnitMismatch(MismatchReason.NOT_IDEMPOTENT, op_index=i)))
+            broken.append(
+                (_not_idempotent_detail(work_root, i, body), UnitMismatch(MismatchReason.NOT_IDEMPOTENT, op_index=i))
+            )
             if done():
                 break
     if not done():
