@@ -643,7 +643,7 @@ def compare_ops(report, corpus):
         for unit_kind, _, tree, _, bodies, _ in unit:
             for i, body in enumerate(bodies):
                 a = _classify(engine.touches_requirements, tree.getroot(), body)
-                b = _classify(lambda _, body: G.op_touches_requirements(body), tree.getroot(), body)
+                b = _classify(lambda _, body: G.op_touches_dependencies(body), tree.getroot(), body)
                 sig = None if a == b else f"{type(body).__name__}: lint {a} / galaxy {b}"
                 report.compare("ops: touches requirements", f"{item} {unit_kind} op {i}", sig, what)
         patched = r.get("_patched")

@@ -11,10 +11,10 @@ import galaxy_patches as G
 def touches_requirements(root, body):
     """True when an op (an op body of Galaxy's model) reaches into requirements on root: an element its selector
     matches, or an ancestor of one, is a requirement element, or one of its fragments holds one."""
-    tags = G.xmlutil.REQUIREMENT_TAGS
+    tags = G.xmlutil.DEPENDENCY_TAGS
     if any(a.tag in tags for e in G.xmlutil.find(root, body.selector) for a in [e, *e.iterancestors()]):
         return True
-    return any(G.xmlutil.fragment_touches_requirements(f) for f in body.fragments)
+    return any(G.xmlutil.fragment_touches_dependencies(f) for f in body.fragments)
 
 
 def start_tag(tag, attributes):

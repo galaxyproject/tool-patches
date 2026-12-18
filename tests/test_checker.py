@@ -148,15 +148,15 @@ class StaticLintTest(unittest.TestCase):
         self.assertEqual(
             checker.lint_patch(patch(ops=[op])),
             [
-                "changes_requirements: changes_requirements must be True for these ops",
+                "changes_dependencies: changes_dependencies must be True for these ops",
                 "ops[0]: compat ops can't touch requirements, requirement or container elements, in a selector or a"
                 " fragment (this collection takes no changes_requirements)",
             ],
         )
         self.assertEqual(
-            checker.lint_patch(patch(ops=[op], changes_requirements=True)),
+            checker.lint_patch(patch(ops=[op], changes_dependencies=True)),
             [
-                "changes_requirements: changes_requirements isn't used in this collection",
+                "changes_dependencies: changes_dependencies isn't used in this collection",
                 "ops[0]: compat ops can't touch requirements, requirement or container elements, in a selector or a"
                 " fragment (this collection takes no changes_requirements)",
             ],
@@ -164,7 +164,7 @@ class StaticLintTest(unittest.TestCase):
         # only those three tags count (op_touches_requirements' docstring): neither Galaxy nor this rule reads an op on
         # another child of requirements, such as resource or credentials, as touching requirements
         op = {"replace_text": {"path": "requirements/resource", "old": "1", "new": "2", "occurrences": 1}}
-        self.assertFalse(galaxy_patches.op_touches_requirements(galaxy_patches.model.PatchOp.model_validate(op).body))
+        self.assertFalse(galaxy_patches.op_touches_dependencies(galaxy_patches.model.PatchOp.model_validate(op).body))
         self.assertClean(patch(ops=[op]))
 
     def test_a_null_is_galaxys_refusal(self):

@@ -705,7 +705,7 @@ def _policy_ops(data):
             body = G.model.PatchOp.model_validate(op).body
         except ValueError:
             continue  # Galaxy's lines say why
-        if G.op_touches_requirements(body):
+        if G.op_touches_dependencies(body):
             errs.append(
                 f"ops[{i}]: compat ops can't touch requirements, requirement or container elements, in a selector or a"
                 " fragment (this collection takes no changes_requirements)"
@@ -770,7 +770,7 @@ def galaxy_propose_level(ops):
     unusual = False
     for op in ops:
         tags = _galaxy_op_tags(op.body)
-        if G.op_touches_requirements(op.body):
+        if G.op_touches_dependencies(op.body):
             return "ordinary_inputs"
         if "validator" in tags and tags <= _GALAXY_VALIDATOR_TAGS:
             continue
