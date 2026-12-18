@@ -4,12 +4,14 @@
 
 Galaxy's package (tools/galaxy_patches.py: the installed galaxy.tool_util.patches, else the vendored copy) is the source
 of truth for the patch format. This module runs it and our tooling (tools/checker.py, tools/engine.py) on the same
-inputs and reports every difference, in four categories:
+inputs and reports every difference, in these categories:
 
 - format: for each patch file under patches/ and each file the tests lint, Galaxy's validation (validate_patch_data:
   each problem as "<location>: <message>", and what it ignores or drops, but the fields this collection carries) against
   lint_patch's lines (files: lint reports every line of Galaxy's; verdict: every other line lint reports is one of
   POLICY's, this collection's own rules, so lint refuses a file exactly when Galaxy does or a POLICY rule does);
+- deep lint: policy: the lines of deep lint's own rule for remove_element ops (checker.removal_problems) on the contents
+  of tests/test_shared_cases.py's REMOVAL_CASES, each a POLICY rule's;
 - ops: for each file and content the tests evaluate (evaluate_file, which evaluates on Galaxy's package), the state of
   the unit deep lint judges (checker.file_unit: for a mixed file without kind, Galaxy's units combined), each unit's
   state, file ops and mismatch (units), the patched tree of Galaxy's engine (plan_units, evaluate_unit) against the
@@ -155,6 +157,12 @@ POLICY = {
     r"checks\[N\]: a param's first <sanitizer> is the only one Galaxy reads: write sanitizer\[1\] \(first predicate\) in"
     r" (path|within)": "authoring rule: a present check reads the sanitizer Galaxy reads",
     r"checks\[N\]: reason is blank or a placeholder \(TODO\); say what the check guards against": _PLACEHOLDER,
+    r"ops\[N\]\.remove_element\.path: the path must select exactly the occurrences of old on the content the file was"
+    r" written for: (it selects nothing \(Galaxy reads that as already applied\)|occurrences is \d+ but it selects \d+"
+    r"|an element it selects differs from old)": (
+        "deep lint's rule on a content the file was written for (checker.removal_problems): Galaxy reads a removal whose"
+        " path selects nothing as already applied, and refuses a path that also selects a sibling only once it applied"
+    ),
 }
 POLICY_HITS: Counter = Counter()  # pattern -> lint messages it matched
 
@@ -398,6 +406,18 @@ def compare_format(report, corpus):
         others = [line for line in rest if not is_policy(line)]  # (each line counted against POLICY)
         sig = f"lint reports what is neither Galaxy's nor a POLICY rule: {normalize(others[0])}" if others else None
         report.compare("format: verdict", item, sig, detail)
+
+
+def compare_deep_policy(report):
+    """Deep lint's own rule for remove_element ops (checker.removal_problems) on the contents of
+    tests/test_shared_cases.py's REMOVAL_CASES: each line it reports is a POLICY rule's (deep lint: policy), so POLICY
+    lists deep lint's own rule too."""
+    root = G.xmlutil.parse_fragment(test_shared_cases.REMOVAL_TOOL)
+    for name, data, kind, _, _ in test_shared_cases.REMOVAL_CASES:
+        lines = checker.removal_problems(data, root, kind)
+        others = [line for line in lines if not is_policy(line)]  # (each line counted against POLICY)
+        sig = f"deep lint reports what is no POLICY rule: {normalize(others[0])}" if others else None
+        report.compare("deep lint: policy", f"shared case: {name}", sig, repr(lines))
 
 
 def lint_selector_lines(path):
@@ -820,6 +840,7 @@ def build_report(deep=False):
             f" clones in $TOOL_PATCHES_CLONES, or in .clones/ when that is unset: here {_clones_dir()})",
         )
     compare_format(report, corpus)
+    compare_deep_policy(report)
     compare_selectors(report, corpus)
     compare_ops(report, corpus)
     compare_checks(report, corpus)
@@ -881,6 +902,7 @@ WIRING_NOTE = "wiring: both sides run Galaxy's code"
 CATEGORIES = (
     "format: files",
     "format: verdict",
+    "deep lint: policy",
     "selectors: repository",
     "selectors: fuzz",
     "ops: state",

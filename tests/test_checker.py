@@ -1739,6 +1739,30 @@ class DeepLintTest(unittest.TestCase):
         errs, _ = self.deep(data)
         self.assertIn("applied, expected already_applied", errs[0])
 
+    def test_a_removals_path_selects_only_old_where_authored(self):
+        # deep lint's rule for remove_element ops (removal_problems; tests/test_shared_cases.py has its cases): Galaxy
+        # reads a removal whose path selects nothing as already applied; lint names the misspelt path at the op's path
+        validator = '<validator type="regex">^[A-Za-z0-9_.-]+$</validator>'  # (V_GUARDED's)
+        content = [authored(commit=self.commits["guarded"], path="tools/v/v.xml")]
+
+        def removal(path):
+            op = {"remove_element": {"path": path, "old": validator, "occurrences": 1}}
+            return patch(ops=[op], provenance={"authored_against": content})
+
+        errs, record = self.deep(removal("inputs/param/validator"))
+        self.assertEqual(errs, [])
+        self.assertEqual(record[0]["found"], "applied")
+        errs, _ = self.deep(removal("inputs/param/valdator"))
+        where = f"example/tools {self.commits['guarded'][:11]} (tools/v/v.xml)"
+        nothing = "it selects nothing (Galaxy reads that as already applied)"
+        self.assertEqual(
+            errs,
+            [
+                f"{where}: ops[0].remove_element.path: {checker.REMOVAL_PATH}: {nothing}",
+                f"{where}: already_applied, expected applied",
+            ],
+        )
+
     # ---- checks ----
 
     def checked(self, *checks, at="pre", ups=()):

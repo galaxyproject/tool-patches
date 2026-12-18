@@ -1,6 +1,7 @@
 """Cases both patch collections' tooling must read the same way: this file is byte-identical in the public and the
 private collection. Each repository's checker has its own copy of the helpers these pin (mismatch_entry,
-mismatch_message, combined_param_model, why_not_a_key); a change to one copy fails here until both read alike.
+mismatch_message, combined_param_model, why_not_a_key, removal_problems); a change to one copy fails here until both
+read alike.
 
 Each case is a mixed file on a small tool, evaluated with checker.evaluate_file as a content without kind: the whole
 file's state, mismatch (as the report and check write it), deep lint's message for it, param_model, and each unit's
@@ -8,7 +9,8 @@ state, ops, mismatch and mismatches. Then why_not_a_key's words for Galaxy's rea
 lint reports for Galaxy's verdict on a file's bytes (checker.format_problems of validate_patch_bytes: Galaxy's problems
 at their locations, and what it ignores or drops but param_model, which both collections carry), and the lines of the
 rules both collections add to Galaxy's format, which they word alike (POLICY_CASES), and that none of those rules adds a
-line beside Galaxy's for a null (NULL_CASES).
+line beside Galaxy's for a null (NULL_CASES). Last, deep lint's rule for remove_element ops (removal_problems) on a
+content a file was written for, beside Galaxy's reading of the unit judged there (REMOVAL_CASES).
 """
 
 import copy
@@ -168,6 +170,50 @@ CASES = (
             },
         },
     ),
+)
+
+# A tool with two validators on its param, for the removal cases: the regex one is what the compat ops remove
+REMOVAL_TOOL = TOOL.replace(
+    PARAM,
+    '<param name="x" type="text"><validator type="regex" message="letters">[a-z]+</validator>'
+    '<validator type="length" max="9"/></param>',
+)
+REGEX = '<validator type="regex" message="letters">[a-z]+</validator>'
+
+
+def removal(path, old=REGEX):
+    """A mixed file: the security op REWRITE, then a compat op (op 1) removing old at path."""
+    return mixed(security(REWRITE), compat({"remove_element": {"path": path, "old": old, "occurrences": 1}}))
+
+
+_REMOVAL_LINE = "ops[1].remove_element.path: " + checker.REMOVAL_PATH + ": {}"
+_NOTHING = "it selects nothing (Galaxy reads that as already applied)"
+_EXACT = "inputs/param/validator[@type='regex']"
+_MISSPELT = "inputs/param/valdator[@type='regex']"
+
+# (name, file, the content's kind, Galaxy's reading of the unit judged (state, mismatch reason), the lines of deep
+# lint's rule for remove_element ops, checker.removal_problems): each file evaluated on REMOVAL_TOOL as a content it
+# was written for, with that kind
+REMOVAL_CASES: tuple = (
+    ("a path that selects only old", removal(_EXACT), "compat", ("applied", None), []),
+    ("a misspelt path", removal(_MISSPELT), "compat", ("already_applied", None), [_REMOVAL_LINE.format(_NOTHING)]),
+    (
+        "a broad path that also selects a sibling",
+        removal("inputs/param/validator"),
+        "compat",
+        ("mismatch", "not_idempotent"),
+        [_REMOVAL_LINE.format("occurrences is 1 but it selects 2")],
+    ),
+    (
+        "a drifted target: the content's element has an attribute old lacks",
+        removal(_EXACT, old='<validator type="regex">[a-z]+</validator>'),
+        "compat",
+        ("mismatch", "op_does_not_apply"),
+        [_REMOVAL_LINE.format("an element it selects differs from old")],
+    ),
+    # Galaxy reads the whole file as applied: the security unit applies, the compat unit reads as already applied
+    ("a misspelt path, the whole file", removal(_MISSPELT), None, ("applied", None), [_REMOVAL_LINE.format(_NOTHING)]),
+    ("a misspelt path, the security unit", removal(_MISSPELT), "security", ("applied", None), []),
 )
 
 # (path, why_not_a_key's words for Galaxy's reason); the lost-and-found reason is each collection's own
@@ -484,6 +530,15 @@ class SharedCasesTest(unittest.TestCase):
         for name, data, want in NULL_CASES:
             with self.subTest(name):
                 self.assertEqual(lint_patch(data), want)
+
+    def test_removal_paths(self):
+        tool = galaxy_patches.xmlutil.parse_fragment(REMOVAL_TOOL)
+        for name, data, kind, galaxy, want in REMOVAL_CASES:
+            with self.subTest(name):
+                r = checker.evaluate_file(data, tool)
+                unit = r if kind is None else r["kinds"][kind]
+                self.assertEqual((unit["state"], (unit.get("mismatch") or {}).get("reason")), galaxy)
+                self.assertEqual(checker.removal_problems(data, tool, kind), want)
 
     def test_key_reasons(self):
         for path, why in KEY_CASES:

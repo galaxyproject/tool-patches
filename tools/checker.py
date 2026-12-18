@@ -396,6 +396,53 @@ UNIT_RULES = tuple(
 )
 
 
+# This collection's rule for remove_element ops on a content the file was written for (removal_problems)
+REMOVAL_PATH = "the path must select exactly the occurrences of old on the content the file was written for"
+
+
+def removal_problems(data, root, kind=None):
+    """Deep lint's rule for a file's remove_element ops on a content the file was written for (root, expanded), this
+    collection's on top of Galaxy's unit rules: there, each op's path selects exactly occurrences elements, each equal to
+    old. Galaxy reads a removal whose path selects nothing as already applied, a misspelt path included, and refuses a
+    path that also selects a sibling only once the op applied (not idempotent); this rule names both, and an edited copy
+    of old in its place, at the op's path.
+
+    The ops are read as Galaxy reads them: unit by unit (evaluate_ops; with kind, an authored content's kind, that
+    kind's unit only, as file_unit judges it), each unit's ops classified in turn on the tree the unit is evaluated on,
+    the ones that classify as pre applied (classify_and_apply). An op whose path selects exactly occurrences elements
+    classifies as pre only when each of them equals old (Galaxy's canonical comparison). Each problem is a line
+    "<location>: <message>", at Galaxy's location for the op's path; none when Galaxy's model refuses an op (static lint
+    reports that)."""
+    ops = data.get("ops") if isinstance(data, dict) else None
+    if not isinstance(ops, list) or not any(isinstance(op, dict) and "remove_element" in op for op in ops):
+        return []
+    try:
+        patch_ops = [G.model.PatchOp.model_validate(op) for op in ops]
+        evaluation = G.evaluate_ops(
+            patch_ops, etree.ElementTree(root), kind=data.get("kind"), needed_from=data.get("needed_from")
+        )
+    except ValueError:  # (pydantic's ValidationError is a ValueError)
+        return []
+    out = []
+    for unit in evaluation.units:
+        if kind is not None and unit.kind != kind:
+            continue
+        bodies = [patch_ops[i].body for i in unit.ops]
+        for i, body, op in zip(unit.ops, bodies, G.classify_and_apply(unit.input_tree, bodies).ops):
+            if body.op_type != "remove_element":
+                continue
+            if not op.matched:
+                why = "it selects nothing (Galaxy reads that as already applied)"
+            elif len(op.matched) != body.occurrences:
+                why = f"occurrences is {body.occurrences} but it selects {len(op.matched)}"
+            elif not op.applied:
+                why = "an element it selects differs from old"
+            else:
+                continue
+            out.append(f"ops[{i}].remove_element.path: {REMOVAL_PATH}: {why}")
+    return out
+
+
 # ---- the collection ---------------------------------------------------------------------------
 
 
@@ -961,6 +1008,7 @@ def deep_lint(data, contents, record=None):
             record.append(
                 _evaluation("authored_against", contents, a["repo"], a["commit"], a["path"], G.engine.APPLIED, r, kind)
             )
+        errs += [f"{where}: {p}" for p in removal_problems(data, root, kind)]
         problem = _check_applied(where, r, model=data.get("param_model") != "unknown")
         if problem:
             errs.append(problem)
