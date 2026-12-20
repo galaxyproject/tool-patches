@@ -64,7 +64,7 @@ make lint
 <a id="write-a-check"></a>
 ## Write a check (security files, forthcoming)
 
-A security file will also carry [`checks`](docs/format.md#checks): what must be absent from, or present in, the tool Galaxy loads, so Galaxy can tell whether the hole is closed whichever collection, edit or upstream fix closed it. This collection holds no security files yet, and only galaxyproject/galaxy#25233, merged into release_25.1 and not yet in a release, runs checks so far (a tool whose check fails reads `exposed`, and still loads); this is how a check will be written.
+A security file will also carry [`checks`](docs/format.md#checks): what must be absent from, or present in, the tool Galaxy loads, so Galaxy can tell whether the hole is closed whichever collection, edit or upstream fix closed it. A file whose security ops use `remove_element` must carry them: Galaxy reads a removal whose `path` selects nothing, a mistyped one included, as already applied, so only a check on the tool it loads catches that mistake. This collection holds no security files yet, and only galaxyproject/galaxy#25233, merged into release_25.1 and not yet in a release, runs checks so far (a tool whose check fails reads `exposed`, and still loads); this is how a check will be written.
 
 **Which type.** Write one check per independent hole the ops close.
 
