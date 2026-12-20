@@ -9,7 +9,8 @@ state, ops, mismatch and mismatches. Then why_not_a_key's words for Galaxy's rea
 lint reports for Galaxy's verdict on a file's bytes (checker.format_problems of validate_patch_bytes: Galaxy's problems
 at their locations, and what it ignores or drops but param_model, which both collections carry), and the lines of the
 rules both collections add to Galaxy's format, which they word alike (POLICY_CASES), and that none of those rules adds a
-line beside Galaxy's for a null (NULL_CASES). Last, deep lint's rule for remove_element ops (removal_problems) on a
+line beside Galaxy's for a null (NULL_CASES), and the rule that security ops using remove_element need checks, read on
+Galaxy's model of the file (REMOVAL_CHECKS_CASES). Last, deep lint's rule for remove_element ops (removal_problems) on a
 content a file was written for, beside Galaxy's reading of the unit judged there, its mismatch detail included
 (REMOVAL_CASES).
 """
@@ -498,6 +499,37 @@ NULL_CASES: tuple = (
 )  # fmt: skip
 
 
+_REMOVAL_OP = {"remove_element": {"path": "inputs/param/validator[@type='regex']", "old": REGEX, "occurrences": 1}}
+_REMOVAL_NEEDS_CHECKS = (
+    "checks: checks are required when security ops use remove_element (Galaxy reads a mistyped removal path as already"
+    " applied)"
+)
+
+
+def _security_ops(*ops, **fields):
+    """A security file (no checks unless given) with these ops."""
+    data = {k: v for k, v in _compat(kind="security", reproducibility="unusual_inputs").items() if k != "needed_from"}
+    return {**data, "ops": [copy.deepcopy(op) for op in ops], **fields}
+
+
+def _mixed_ops(*ops, **fields):
+    """A mixed file (no checks unless given) with these (kind, op) ops."""
+    data = _compat(kind="mixed", reproducibility="unusual_inputs")
+    return {**data, "ops": [{"kind": kind, **copy.deepcopy(op)} for kind, op in ops], **fields}
+
+
+# (name, file, whether Galaxy reads it, whether lint reports the rule's line): a file whose security ops use
+# remove_element carries checks; a compat removal doesn't count, and a file Galaxy refuses gets Galaxy's lines alone
+REMOVAL_CHECKS_CASES: tuple = (
+    ("a security removal without checks", _security_ops(_SECURITY_OP, _REMOVAL_OP), True, True),
+    ("a security removal with checks", _security_ops(_SECURITY_OP, _REMOVAL_OP, checks=[_CHECK]), True, False),
+    ("a mixed file's security removal without checks", _mixed_ops(("security", _REMOVAL_OP), ("compat", _COMMAND_OP)), True, True),
+    ("a mixed file's compat removal only, without checks", _mixed_ops(("security", _SECURITY_OP), ("compat", _REMOVAL_OP)), True, False),
+    ("a security file without a removal or checks", _security_ops(_SECURITY_OP), True, False),
+    ("an empty checks list beside a security removal", _security_ops(_REMOVAL_OP, checks=[]), False, False),
+)  # fmt: skip
+
+
 def lint_patch(data):
     """checker.lint_patch on data, with a key where the collection's lint takes one (the private collection's)."""
     if "key" in inspect.signature(checker.lint_patch).parameters:
@@ -564,6 +596,12 @@ class SharedCasesTest(unittest.TestCase):
         for name, data, want in NULL_CASES:
             with self.subTest(name):
                 self.assertEqual(lint_patch(data), want)
+
+    def test_removal_needs_checks(self):
+        for name, data, read, line in REMOVAL_CHECKS_CASES:
+            with self.subTest(name):
+                self.assertEqual(galaxy_patches.validate_patch_data(data).patch is not None, read)
+                self.assertEqual(lint_patch(data).count(_REMOVAL_NEEDS_CHECKS), int(line))
 
     def test_removal_paths(self):
         tool = galaxy_patches.xmlutil.parse_fragment(REMOVAL_TOOL)

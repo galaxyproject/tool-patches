@@ -760,11 +760,28 @@ def _policy_ops(data):
     return errs
 
 
-def _policy_checks(data, patch):
-    """This collection's rules for checks, on top of Galaxy's (read on Galaxy's model, so for a file Galaxy reads): a
-    content to evaluate them on, a present check reading the first sanitizer, and a reason that says something."""
-    if patch is None or not patch.checks:
+REMOVAL_CHECKS = (
+    "checks are required when security ops use remove_element (Galaxy reads a mistyped removal path as already applied)"
+)
+
+
+def _removal_needs_checks(patch):
+    """The line for a file without checks whose security ops (the ops Galaxy's model reads as of kind security) use
+    remove_element, else []: Galaxy reads a removal whose path selects nothing, a mistyped one included, as already
+    applied, so only a check on the tool Galaxy loads catches it. (An empty checks list is Galaxy's to refuse.)"""
+    if patch.checks or not any(op.body.op_type == "remove_element" for op in patch.ops_of_kind(spec.SECURITY)):
         return []
+    return [f"checks: {REMOVAL_CHECKS}"]
+
+
+def _policy_checks(data, patch):
+    """This collection's rules for checks, on top of Galaxy's (read on Galaxy's model, so for a file Galaxy reads):
+    checks with a security removal, a content to evaluate them on, a present check reading the first sanitizer, and a
+    reason that says something."""
+    if patch is None:
+        return []
+    if not patch.checks:
+        return _removal_needs_checks(patch)
     errs = []
     if isinstance(data.get("provenance"), dict) and not checked_contents(data):
         errs.append(
@@ -848,7 +865,7 @@ def policy_problems(data, patch):
     """This collection's own rules for a patch file (docs/format.md#lint), on top of Galaxy's format: what it takes
     (compat files, its keys, a file-level needed_from, galaxy_change, provenance), how it writes them (full commit shas,
     add_element's position, no placeholder text) and its authoring rules (a reason below Galaxy's proposed level, the
-    first sanitizer, provenance and open_upstream). patch is Galaxy's model of data, None when Galaxy refuses the file:
+    first sanitizer, checks with a security removal, provenance and open_upstream). patch is Galaxy's model of data, None when Galaxy refuses the file:
     the rules that read the ops and checks run on it."""
     if not isinstance(data, dict):
         return []

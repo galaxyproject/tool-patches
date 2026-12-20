@@ -154,6 +154,11 @@ POLICY = {
     r"checks: checks need an authored_against content without kind or with kind: security to be evaluated on": (
         "deep lint needs a content to evaluate the checks on"
     ),
+    r"checks: checks are required when security ops use remove_element \(Galaxy reads a mistyped removal path as"
+    r" already applied\)": (
+        "authoring rule: Galaxy reads a removal whose path selects nothing, a mistyped one included, as already applied,"
+        " so only a check on the tool Galaxy loads catches it"
+    ),
     r"checks\[N\]: a param's first <sanitizer> is the only one Galaxy reads: write sanitizer\[1\] \(first predicate\) in"
     r" (path|within)": "authoring rule: a present check reads the sanitizer Galaxy reads",
     r"checks\[N\]: reason is blank or a placeholder \(TODO\); say what the check guards against": _PLACEHOLDER,
