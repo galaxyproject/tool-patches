@@ -570,6 +570,19 @@ class ChecksLintTest(unittest.TestCase):
             security(check(), "absent"), "checks[1]: Input should be a valid dictionary or instance of PatchCheck"
         )
 
+    def test_unreadable_checks(self):
+        # a check Galaxy can't read (an unknown type, or an unknown key holding a value) loads, set aside and not run;
+        # lint refuses it, at checks, by Galaxy's label: the check's reason, else "check <n>"
+        reason = check()["absent"]["reason"]
+        line = f"checks: {checker.UNREADABLE_CHECK.format(reason)}"
+        for bad in ({"exists": check()["absent"]}, {"absent": {**check()["absent"], "flags": "i"}}):
+            self.assertEqual(self.check_problems(security(bad)), [line])
+            self.assertEqual(galaxy_patches.validate_patch_data(security(bad)).unreadable_checks, (reason,))
+        unnamed = {"matches": {"path": "command"}}
+        self.assertEqual(
+            self.check_problems(security(check(), unnamed)), [f"checks: {checker.UNREADABLE_CHECK.format('check 2')}"]
+        )
+
     def test_exact_fields(self):
         body = check()["absent"]
         for bad, message in (

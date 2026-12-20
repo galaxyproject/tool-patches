@@ -270,7 +270,8 @@ def check_outcome(root, check):
 
 
 def check_outcomes(data, root):
-    """{index: (passes, what to show)} of each of the file's checks on root (check_outcome)."""
+    """{index: (passes, what to show)} of each of the file's checks on root (check_outcome). Deep lint runs only on a
+    file static lint passes, so each is a check Galaxy runs: none Galaxy can't read (UNREADABLE_CHECK)."""
     return {i: check_outcome(root, check) for i, check in enumerate(data.get("checks") or [])}
 
 
@@ -541,13 +542,25 @@ def comment_lines(text):
 # (format_problems), then the rules that are this collection's own (policy_problems; docs/format.md#lint lists them).
 
 
+# A check Galaxy sets aside, unrun, in a file it reads (PatchValidation.unreadable_checks: an unknown check type, or a key
+# its type doesn't have), by Galaxy's label for it: its reason, else "check <n>" (numbered from 1). A misspelt type or
+# key reads as one too, and nothing but lint stops it, so lint refuses it.
+UNREADABLE_CHECK = (
+    "Galaxy can't read the check \"{}\" and won't run it (an unknown check type or key: misspelt, or from a"
+    " later format)"
+)
+
+
 def format_problems(validation):
     """Galaxy's verdict on a patch file (validation: Galaxy's PatchValidation of it) as lint lines, Galaxy's messages
     verbatim: each problem that makes Galaxy refuse the file, as "<location>: <message>" (the message alone for the file
-    as a whole: its YAML, or a rule tying its fields together); then, for a file Galaxy reads, each field Galaxy ignores
-    (one it doesn't know, or an unknown value it reads as another) or drops (metadata that fails validation), as
-    "ignored by Galaxy: <what>", except the fields this collection carries for its own tools (spec.CARRIED_FIELDS)."""
+    as a whole: its YAML, or a rule tying its fields together); then, for a file Galaxy reads, each check it can't read,
+    so sets aside and doesn't run (UNREADABLE_CHECK, at checks: Galaxy names it by a label, not its index), and each
+    field Galaxy ignores (one it doesn't know, or an unknown value it reads as another) or drops (metadata that fails
+    validation), as "ignored by Galaxy: <what>", except the fields this collection carries for its own tools
+    (spec.CARRIED_FIELDS)."""
     lines = [f"{p.location}: {p.message}" if p.location else p.message for p in validation.problems]
+    lines += [f"checks: {UNREADABLE_CHECK.format(label)}" for label in validation.unreadable_checks]
     lines += [
         f"ignored by Galaxy: {item}"
         for item in (*validation.ignored, *validation.dropped)
