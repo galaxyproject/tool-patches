@@ -558,7 +558,9 @@ class ChecksLintTest(unittest.TestCase):
 
     def test_one_check_type(self):
         self.assertEqual(
-            self.check_problems(security({"exists": check()["absent"]})),
+            # an unknown check type holding no mapping is Galaxy's error (one holding a mapping is a check Galaxy
+            # can't read, which it sets aside)
+            self.check_problems(security({"exists": "command"})),
             ["checks[0].exists: Extra inputs are not permitted"],
         )
         self.assertCheckProblem(
@@ -572,7 +574,8 @@ class ChecksLintTest(unittest.TestCase):
         body = check()["absent"]
         for bad, message in (
             ({k: v for k, v in body.items() if k != "reason"}, "checks[0].absent.reason: Field required"),
-            ({**body, "flags": "i"}, "checks[0].absent.flags: Extra inputs are not permitted"),
+            # an unknown key holding null is Galaxy's error (one holding a value makes a check Galaxy can't read)
+            ({**body, "flags": None}, "checks[0].absent.flags: Extra inputs are not permitted"),
             (None, f"checks[0].absent: {galaxy_patches.NULL_MESSAGE}"),
         ):
             self.assertEqual(self.check_problems(security({"absent": bad})), [message])
@@ -599,7 +602,7 @@ class ChecksLintTest(unittest.TestCase):
             ({"path": "validator"}, "checks[0].present.reason: Field required"),
             ({"reason": "r"}, "checks[0].present.path: Field required"),
             (
-                {**present("validator")["present"], "flags": "i"},
+                {**present("validator")["present"], "flags": None},
                 "checks[0].present.flags: Extra inputs are not permitted",
             ),
         ):

@@ -17,8 +17,8 @@ parity` prints which one it compared. `tools/galaxy_patches.py` loads this copy 
 - Branch: `tool_patches_api_25.1` is built on release_25.1 with https://github.com/galaxyproject/galaxy/pull/25233
   merged into it (merge commit `717d232283bd`), plus the follow-up branch `tool_patches_25.1_followups` (on
   release_25.1; no pull request yet) merged into the API branch
-- Commit: `b9c7cbb60b2a017243dee672d2a68ea71f084e9f`
-- Commit date: 2026-12-18T21:46:08Z
+- Commit: `1abed3f5750a179e5f9183b20ef42b7a1c51e8a7`
+- Commit date: 2026-12-20T21:28:50Z
 - License: Galaxy's license (MIT for work contributed from 2021-04-07, Academic Free License 3.0 before), its
   `LICENSE.txt` at that commit copied to [`LICENSE.txt`](LICENSE.txt)
 - Local changes: none
