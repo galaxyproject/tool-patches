@@ -10,10 +10,9 @@ lint reports for Galaxy's verdict on a file's bytes (checker.format_problems of 
 at their locations, and what it ignores or drops but param_model, which both collections carry), and the lines of the
 rules both collections add to Galaxy's format, which they word alike (POLICY_CASES), and that none of those rules adds a
 line beside Galaxy's for a null (NULL_CASES), and the rule that security ops using remove_element need checks, read on
-Galaxy's model of the file (REMOVAL_CHECKS_CASES). Then the checks Galaxy can't read, which it sets aside and doesn't
-run, and lint refuses (UNREADABLE_CHECK_CASES), beside the malformed checks that stay Galaxy's errors. Last, deep lint's
-rule for remove_element ops (removal_problems) on a content a file was written for, beside Galaxy's reading of the unit
-judged there, its mismatch detail included (REMOVAL_CASES).
+Galaxy's model of the file (REMOVAL_CHECKS_CASES). Last, deep lint's rule for remove_element ops (removal_problems) on a
+content a file was written for, beside Galaxy's reading of the unit judged there, its mismatch detail included
+(REMOVAL_CASES).
 """
 
 import copy
@@ -21,7 +20,6 @@ import inspect
 import os
 import sys
 import unittest
-import uuid
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
 
@@ -529,33 +527,6 @@ REMOVAL_CHECKS_CASES: tuple = (
     ("a mixed file's compat removal only, without checks", _mixed_ops(("security", _SECURITY_OP), ("compat", _REMOVAL_OP)), True, False),
     ("a security file without a removal or checks", _security_ops(_SECURITY_OP), True, False),
     ("an empty checks list beside a security removal", _security_ops(_REMOVAL_OP, checks=[]), False, False),
-    # Galaxy runs no check, so the rule's line stands beside lint's line for the check it can't read
-    ("a security removal whose only check Galaxy can't read", _security_ops(_REMOVAL_OP, checks=[{"Absent": _CHECK["absent"]}]), True, True),
-)  # fmt: skip
-
-
-def _unreadable(label):
-    """lint's line for a check Galaxy can't read, by Galaxy's label for it."""
-    return f"checks: {checker.UNREADABLE_CHECK.format(label)}"
-
-
-_EXTRA = "Extra inputs are not permitted"
-_TYPO = {"Absent": {"path": "command", "pattern": "x", "reason": "A misspelt check type."}}
-
-# (name, the checks of a security file, Galaxy's labels of the checks it can't read (None: Galaxy refuses the file), the
-# lines lint reports for Galaxy's verdict): Galaxy sets aside an unknown check type holding a mapping, and an absent or
-# present check with a key neither type has, holding a value, beside a valid body; lint refuses each (a misspelt type or
-# key reads as one too). An unknown type holding no mapping, a key of the other check type and an unknown key holding
-# null stay Galaxy's errors.
-UNREADABLE_CHECK_CASES: tuple = (
-    ("a misspelt check type", [_TYPO], ["A misspelt check type."], [_unreadable("A misspelt check type.")]),
-    ("a misspelt key of an absent check", [{"absent": {"path": "command", "patern": "x", "reason": "A misspelt key."}}], ["A misspelt key."], [_unreadable("A misspelt key.")]),
-    ("an unknown key of a present check", [{"present": {"path": "inputs/param", "flavour": "x", "reason": "An unknown key."}}], ["An unknown key."], [_unreadable("An unknown key.")]),
-    ("a check Galaxy can't read, without a reason", [_CHECK, {"exists": {"path": "command"}}], ["check 2"], [_unreadable("check 2")]),
-    ("an unknown check type holding no mapping", [{"exists": "command"}], None, [f"checks[0].exists: {_EXTRA}"]),
-    ("within under absent", [{"absent": dict(_CHECK["absent"], within="inputs")}], None, [f"checks[0].absent.within: {_EXTRA}"]),
-    ("an unknown key holding null", [{"absent": dict(_CHECK["absent"], flags=None)}], None, [f"checks[0].absent.flags: {_EXTRA}"]),
-    ("one good check and one Galaxy can't read", [_CHECK, _TYPO], ["A misspelt check type."], [_unreadable("A misspelt check type.")]),
 )  # fmt: skip
 
 
@@ -631,43 +602,6 @@ class SharedCasesTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(galaxy_patches.validate_patch_data(data).patch is not None, read)
                 self.assertEqual(lint_patch(data).count(_REMOVAL_NEEDS_CHECKS), int(line))
-
-    def test_unreadable_checks(self):
-        for name, checks, labels, want in UNREADABLE_CHECK_CASES:
-            with self.subTest(name):
-                data = _security(*checks)
-                validation = galaxy_patches.validate_patch_data(data)
-                read = None if validation.patch is None else list(validation.unreadable_checks)
-                self.assertEqual(read, labels)
-                self.assertEqual(checker.format_problems(validation), want)
-                for line in want:
-                    self.assertIn(line, lint_patch(data))
-
-    def test_the_checks_galaxy_reads_still_run(self):
-        # one good check and one Galaxy can't read: the good one runs on the tool Galaxy loads, and the file's checks
-        # outcome is failed when it fails there, else unreadable (the other check didn't run); Galaxy warns once
-        G = galaxy_patches
-        data = _security(_CHECK, _TYPO)
-        patch = G.validate_patch_data(data).patch
-        self.assertEqual((len(patch.checks), patch.unreadable_checks), (1, ["A misspelt check type."]))
-        # the op applies on the first tool (the check passes on the patched tool), not on the second (it fails on it)
-        for n, (command, outcome, failed) in enumerate(
-            (("echo $x", "unreadable", []), ("echo $x $x", "failed", [_CHECK["absent"]["reason"]]))
-        ):
-            with self.subTest(outcome):
-                tree = G.xmlutil.parse_fragment(TOOL.replace("echo '$x' > out.txt", command)).getroottree()
-                # Galaxy warns once per file in a process, and parity runs these tests too: a path of this run's own
-                path = f"shared/unreadable_{n}_{uuid.uuid4().hex}.yml"
-                with self.assertLogs(level="WARNING") as logs:
-                    evaluation = G.evaluate_patch_file(
-                        patch, tree, key=(G.keys.LOCAL, "shared", "1"), collection=G.CollectionRef(name="shared", version="1"), path=path, sha256=""
-                    )  # fmt: skip
-                state = evaluation.states[0]  # the security unit's (then, when a check fails, exposed)
-                got: tuple = (state.checks, state.failed_checks, state.unreadable_checks)
-                self.assertEqual(got, (outcome, failed, ["A misspelt check type."]))
-                self.assertIn(
-                    f'shared 1 {path} has checks Galaxy can\'t read, not run: "A misspelt check type."', logs.output[-1]
-                )
 
     def test_removal_paths(self):
         tool = galaxy_patches.xmlutil.parse_fragment(REMOVAL_TOOL)

@@ -26,6 +26,8 @@ Each patch file has a `kind`, and Galaxy applies and reports each kind on its ow
 
 Galaxy matches each installed tool by its Tool Shed owner, repository, tool id and version, applies the patch right after macro expansion, and reports the patch state (`applied`, `already_applied`, `mismatch` or `skipped`) to admins in the tool API and the startup log. The patch's anchors decide whether it applies: a tool whose content already has the fix reads `already_applied`, and one whose content differs reads `mismatch` and loads unpatched.
 
+When Galaxy can't read the collection, it doesn't start, and when it can't read a tool's security patch, it doesn't load that tool ([Files Galaxy can't read](docs/format.md#files-galaxy-cant-read)). Both come with [galaxyproject/galaxy#25512](https://github.com/galaxyproject/galaxy/pull/25512), which isn't merged yet. If a server fails to start after an update of this collection, upgrade Galaxy or go back to the collection version you had.
+
 Two site options cap what Galaxy applies ([Reproducibility](docs/format.md#reproducibility) has the details); neither affects the current compat patches:
 
 - `tool_patch_reproducibility` (default `ordinary_inputs`): the highest reproducibility impact a patch may have. Every compat patch is `identical`, the lowest level, so any setting applies them.

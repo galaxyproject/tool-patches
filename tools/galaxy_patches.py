@@ -100,7 +100,6 @@ check_passes = _root.check_passes
 check_script_guard = _root.check_script_guard
 CheckEvaluation = _root.CheckEvaluation
 CheckHit = _root.CheckHit
-ChecksOutcome = _root.ChecksOutcome
 classify_and_apply = _root.classify_and_apply
 CodeEntry = _root.CodeEntry
 collection_digest = _root.collection_digest

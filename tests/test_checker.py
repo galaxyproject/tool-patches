@@ -558,9 +558,7 @@ class ChecksLintTest(unittest.TestCase):
 
     def test_one_check_type(self):
         self.assertEqual(
-            # an unknown check type holding no mapping is Galaxy's error (one holding a mapping is a check Galaxy
-            # can't read, which it sets aside)
-            self.check_problems(security({"exists": "command"})),
+            self.check_problems(security({"exists": check()["absent"]})),
             ["checks[0].exists: Extra inputs are not permitted"],
         )
         self.assertCheckProblem(
@@ -570,25 +568,20 @@ class ChecksLintTest(unittest.TestCase):
             security(check(), "absent"), "checks[1]: Input should be a valid dictionary or instance of PatchCheck"
         )
 
-    def test_unreadable_checks(self):
-        # a check Galaxy can't read (an unknown type, or an unknown key holding a value) loads, set aside and not run;
-        # lint refuses it, at checks, by Galaxy's label: the check's reason, else "check <n>"
-        reason = check()["absent"]["reason"]
-        line = f"checks: {checker.UNREADABLE_CHECK.format(reason)}"
-        for bad in ({"exists": check()["absent"]}, {"absent": {**check()["absent"], "flags": "i"}}):
-            self.assertEqual(self.check_problems(security(bad)), [line])
-            self.assertEqual(galaxy_patches.validate_patch_data(security(bad)).unreadable_checks, (reason,))
-        unnamed = {"matches": {"path": "command"}}
-        self.assertEqual(
-            self.check_problems(security(check(), unnamed)), [f"checks: {checker.UNREADABLE_CHECK.format('check 2')}"]
-        )
+    def test_misspelt_check(self):
+        # Galaxy can't read a file with one, so it refuses the tool; lint has to catch it first
+        body = check()["absent"]
+        misspelt_key = {"patern" if k == "pattern" else k: v for k, v in body.items()}
+        for bad, location in (({"Absent": body}, "Absent"), ({"absent": misspelt_key}, "absent.patern")):
+            self.assertEqual(
+                self.check_problems(security(bad)), [f"checks[0].{location}: Extra inputs are not permitted"]
+            )
 
     def test_exact_fields(self):
         body = check()["absent"]
         for bad, message in (
             ({k: v for k, v in body.items() if k != "reason"}, "checks[0].absent.reason: Field required"),
-            # an unknown key holding null is Galaxy's error (one holding a value makes a check Galaxy can't read)
-            ({**body, "flags": None}, "checks[0].absent.flags: Extra inputs are not permitted"),
+            ({**body, "flags": "i"}, "checks[0].absent.flags: Extra inputs are not permitted"),
             (None, f"checks[0].absent: {galaxy_patches.NULL_MESSAGE}"),
         ):
             self.assertEqual(self.check_problems(security({"absent": bad})), [message])
@@ -615,7 +608,7 @@ class ChecksLintTest(unittest.TestCase):
             ({"path": "validator"}, "checks[0].present.reason: Field required"),
             ({"reason": "r"}, "checks[0].present.path: Field required"),
             (
-                {**present("validator")["present"], "flags": None},
+                {**present("validator")["present"], "flags": "i"},
                 "checks[0].present.flags: Extra inputs are not permitted",
             ),
         ):
@@ -1456,6 +1449,17 @@ class EvaluateFileTest(unittest.TestCase):
             self.assertEqual((r["state"], r["param_model"]), ("applied", "same"), attr)
             self.assertNotIn("mismatch", r)
             self.assertIsNone(problem)
+
+    def test_a_truevalue_or_format_change_leaves_the_parameter_model_alone(self):
+        # Galaxy's comparison leaves these out: a fix may change them
+        for old, new in (
+            ('<param name="p" type="boolean" truevalue="-a"/>', '<param name="p" type="boolean" truevalue="-b"/>'),
+            ('<param name="p" type="data" format="txt"/>', '<param name="p" type="data" format="tabular"/>'),
+        ):
+            op = {"replace_element": {"path": "inputs/param", "old": old, "new": new, "occurrences": 1}}
+            root = galaxy_patches.xmlutil.parse_fragment(V_TOOL.replace(V_PARAM, old))
+            r = checker.evaluate_file(patch(ops=[op]), root)
+            self.assertEqual((r["state"], r["param_model"]), ("applied", "same"), new)
 
     def test_a_mixed_file_without_kind_reads_galaxys_units_combined(self):
         # file_unit: Galaxy's units, each on the tree the ones before it leave; the first mismatching unit's mismatch

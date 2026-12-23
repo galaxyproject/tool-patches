@@ -295,20 +295,22 @@ def classify_and_apply(tree: ElementTree, bodies: Sequence[OpBody]) -> OpsApplic
     return OpsApplication(work, tuple(applications))
 
 
-# What the tool form shows, not what a parameter accepts: a parameter's or an option's help and label.
-_DISPLAY_KEYS = frozenset({"help", "label"})
+# Model fields a patch may change: what the tool form shows (help, label), what a boolean puts on the command line
+# (truevalue, falsevalue) and the formats of data inputs (extensions). A conditional whose whens no longer match its
+# boolean's truevalue or falsevalue still differs, in its whens' discriminators.
+_IGNORED_KEYS = frozenset({"help", "label", "truevalue", "falsevalue", "extensions"})
 
 
-def _without_display_text(model: Any) -> Any:
+def _without_ignored_keys(model: Any) -> Any:
     if isinstance(model, dict):
-        return {key: _without_display_text(value) for key, value in model.items() if key not in _DISPLAY_KEYS}
+        return {key: _without_ignored_keys(value) for key, value in model.items() if key not in _IGNORED_KEYS}
     if isinstance(model, list):
-        return [_without_display_text(value) for value in model]
+        return [_without_ignored_keys(value) for value in model]
     return model
 
 
 def _parameter_model(tree: ElementTree) -> Any:
-    """Parameter model with validators, sanitizers, help and labels stripped."""
+    """Parameter model with validators, sanitizers and the fields in ``_IGNORED_KEYS`` stripped."""
     root = copy.deepcopy(tree.getroot())
     for el in list(root.iter("validator", "sanitizer")):
         parent = el.getparent()
@@ -318,7 +320,7 @@ def _parameter_model(tree: ElementTree) -> Any:
         if "sanitize" in el.attrib:
             del el.attrib["sanitize"]
     source = XmlToolSource(cast(ElementTree, etree.ElementTree(root)))
-    return _without_display_text(input_models_for_tool_source(source).model_dump(mode="json"))
+    return _without_ignored_keys(input_models_for_tool_source(source).model_dump(mode="json"))
 
 
 def _same_model(before: Any, after: Any) -> bool:
@@ -351,10 +353,11 @@ class ParameterModelComparison(_StrEnum):
 def compare_parameter_models(before: ElementTree, after: ElementTree) -> ParameterModelComparison:
     """Compare the parameter models of the unpatched tool ``before`` and the patched tool ``after`` as Galaxy does.
 
-    The models leave out validators and sanitizers (and ``<options sanitize>``), and help and labels (of parameters,
-    sections and options), and options unknown before (such as ``from_file`` ones) may be filled in after. A tool whose profile and ``<inputs>`` are unchanged has the same
-    model, without building either; otherwise both are built: ``unknown`` when the unpatched one can't be built,
-    ``changed`` when only the patched one can't.
+    The models leave out validators and sanitizers (and ``<options sanitize>``), help and labels (of parameters,
+    sections and options), a boolean's ``truevalue`` and ``falsevalue`` and the formats of data inputs, and options
+    unknown before (such as ``from_file`` ones) may be filled in after. A tool whose profile and ``<inputs>`` are
+    unchanged has the same model, without building either; otherwise both are built: ``unknown`` when the unpatched
+    one can't be built, ``changed`` when only the patched one can't.
     """
     if _model_source(before) == _model_source(after):
         return ParameterModelComparison.SAME

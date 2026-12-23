@@ -388,13 +388,11 @@ def _galaxy_validate(model, data):
 
 def galaxy_lines(data):
     """Galaxy's verdict on a file's data as lint is to report it: each problem of validate_patch_data as
-    '<location>: <message>' (the message alone without a location), then, in a file it reads, each check it can't read
-    and sets aside, by its label, at checks (checker.UNREADABLE_CHECK), and what it ignores or drops, as 'ignored by
-    Galaxy: <what>', but the fields this collection carries for its own tools (spec.CARRIED_FIELDS: param_model, deep
-    lint's switch)."""
+    '<location>: <message>' (the message alone without a location), then what Galaxy ignores or drops in a file it
+    reads, as 'ignored by Galaxy: <what>', but the fields this collection carries for its own tools
+    (spec.CARRIED_FIELDS: param_model, deep lint's switch)."""
     validation = G.validate_patch_data(data)
     lines = [f"{p.location}: {p.message}" if p.location else p.message for p in validation.problems]
-    lines += [f"checks: {checker.UNREADABLE_CHECK.format(label)}" for label in validation.unreadable_checks]
     ignored = (*validation.ignored, *validation.dropped)
     return lines + [f"ignored by Galaxy: {item}" for item in ignored if item not in spec.CARRIED_FIELDS]
 
